@@ -1,0 +1,109 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  body {
+    background-color: #09090b;
+    background-image: radial-gradient(ellipse 75% 32% at 50% -10%, rgba(255, 255, 255, 0.035), transparent);
+    background-attachment: fixed;
+    color: #f4f4f5;
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  input[type="checkbox"] {
+    accent-color: #f4f4f5;
+  }
+}
+
+@layer components {
+  .jp-panel {
+    background-color: #111114;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 0.75rem;
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.035);
+  }
+
+  .jp-well {
+    background-color: #0c0c0e;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 0.625rem;
+  }
+
+  .jp-input {
+    background-color: #0c0c0e;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 0.5rem;
+    color: #f4f4f5;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .jp-input:focus {
+    outline: none;
+    border-color: rgba(255, 255, 255, 0.28);
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.05);
+  }
+
+  .jp-btn-primary {
+    background-color: #f4f4f5;
+    color: #09090b;
+    font-weight: 500;
+    border-radius: 0.5rem;
+    transition: background-color 150ms ease, opacity 150ms ease;
+  }
+
+  .jp-btn-primary:hover:not(:disabled) {
+    background-color: #ffffff;
+  }
+
+  .jp-btn-secondary {
+    background-color: #18181b;
+    color: #e4e4e7;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    font-weight: 500;
+    border-radius: 0.5rem;
+    transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+  }
+
+  .jp-btn-secondary:hover:not(:disabled) {
+    background-color: #222226;
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+
+  .jp-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: #a1a1aa;
+    letter-spacing: 0.01em;
+  }
+
+  .jp-section-kicker {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #71717a;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}

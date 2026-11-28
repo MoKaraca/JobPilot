@@ -1,0 +1,19 @@
+services:
+  personal-bot:
+    build: .
+    container_name: personal-ai-job-bot
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      - DATA_DIR=/data
+      - OBSIDIAN_BRAIN_DIR=/obsidian-brain
+      - HEADLESS=true
+      - PORT=3000
+    volumes:
+      - ./data:/data
+      # Optional read-only Syncthing Obsidian Brain mount:
+      # - /mnt/M.2_ASUS/.../obsidian/Brain:/obsidian-brain:ro
+    shm_size: "1gb"
