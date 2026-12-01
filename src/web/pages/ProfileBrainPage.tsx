@@ -208,7 +208,9 @@ export default function ProfileBrainPage({
       setBrainMsg(
         res.status.available
           ? `Synced ${res.status.syncedNotes.length} Brain note(s) · Blocked ${res.status.blockedPrivateNotes.length} private note(s).`
-          : `Mount not detected at ${res.status.brainDir} (using verified local baseline).`
+          : res.status.brainDir
+            ? `Directory not found at ${res.status.brainDir}. Check Settings → Obsidian Brain Path.`
+            : 'No Obsidian Brain path configured. Set OBSIDIAN_BRAIN_DIR or configure it in Settings.'
       );
     } catch (err) {
       setBrainMsg(`Sync error: ${err instanceof Error ? err.message : String(err)}`);

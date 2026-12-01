@@ -27,13 +27,13 @@ export async function sendAlert(options: {
     await transporter.sendMail({
       from: settings.smtpUser || settings.notifyEmail,
       to: settings.notifyEmail,
-      subject: `[Personal AI Job Bot] ${options.title}`,
+      subject: `[JobPilot] ${options.title}`,
       text: options.message,
       html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:16px;">
         <h2 style="color:#0f172a;margin-bottom:8px;">${options.title}</h2>
         <p style="color:#334155;line-height:1.5;white-space:pre-line;">${options.message}</p>
         <hr style="border:none;border-top:1px solid #e2e8f0;margin:16px 0;" />
-        <p style="font-size:12px;color:#64748b;">Sent by your TrueNAS Personal AI Job Bot</p>
+        <p style="font-size:12px;color:#64748b;">Sent by JobPilot Career Assistant</p>
       </div>`,
     });
   } catch (err) {

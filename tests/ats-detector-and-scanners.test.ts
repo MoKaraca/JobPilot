@@ -243,10 +243,11 @@ describe('ATS Strategy Detector & Scanners', () => {
     });
   });
 
-  it('persists Erasmus+ profile fields, cross-source dedup, and scan_runs in SQLite', () => {
+  it('persists profile mobility fields, cross-source dedup, and scan_runs in SQLite', () => {
     const db = initDatabase(':memory:');
     const profile = getProfile(db);
-    expect(profile.erasmusEligible).toBe(true);
+    expect(profile.erasmusEligible).toBe(false);
+    expect(profile.nationality).toBe('');
     expect(profile.targetCountries.length).toBeGreaterThan(3);
 
     const settings = getAutomationSettings(db);

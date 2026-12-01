@@ -1,11 +1,15 @@
 import { openScraperPage } from '../automation/browser.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import {
   canonicalExternalId,
+  extractEmailFromText,
+  foldTrAscii,
+  hasGenericInternshipTitleOnly,
   isInternshipPosting,
   isNoiseOrOffTargetPosting,
   isSeniorExclusion,
   matchesAnyQuery,
+  normalizeTrLower,
   politeFetch,
   stripHtml,
 } from './utils.js';
@@ -78,10 +82,8 @@ export function parseKariyerHtml(html: string): Array<{
       .map((s) => s.trim())
       .filter(Boolean);
     const badgeRx =
-      /^(sponsorlu\s*[iıİ]lan|sponsorlu|acil|yeni|bugün|dün|öne\s*çıkan|uzaktan\s*çalışma|hibrit|[iıİ]ş\s*yerinde|\d+\s*(gün|saat)\s*önce)$/i;
-    const cleanLines = lines.filter(
-      (l) => !badgeRx.test(l.toLowerCase().replace(/\u0307/g, ''))
-    );
+      /^(sponsorlu\s*ilan|sponsorlu|acil|yeni|bugün|dün|öne\s*çıkan|uzaktan\s*çalışma|hibrit|iş\s*yerinde|\d+\s*(gün|saat)\s*önce)$/i;
+    const cleanLines = lines.filter((l) => !badgeRx.test(normalizeTrLower(l)));
     if (cleanLines.length === 0) continue;
 
     const title = cleanLines[0].slice(0, 120);
@@ -95,18 +97,50 @@ export function parseKariyerHtml(html: string): Array<{
   return items;
 }
 
+export function parseKariyerDetailHtml(html: string): {
+  description: string;
+  company?: string;
+} {
+  const ldMatches = [
+    ...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi),
+  ];
+  for (const blk of ldMatches) {
+    try {
+      const parsed = JSON.parse(blk[1]) as Record<string, unknown>;
+      if (parsed && (parsed['@type'] === 'JobPosting' || typeof parsed.description === 'string')) {
+        const desc = stripHtml(String(parsed.description || '')).slice(0, 4500);
+        const org = parsed.hiringOrganization as { name?: string } | undefined;
+        const company = org?.name ? String(org.name).trim() : undefined;
+        if (desc.length > 40) {
+          return { description: desc, company };
+        }
+      }
+    } catch {
+      // Ignore malformed JSON-LD
+    }
+  }
+
+  const mainMatch =
+    html.match(/<main[^>]*>([\s\S]*?)<\/main>/i) ||
+    html.match(/class="[^"]*job-detail[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+  return {
+    description: stripHtml(mainMatch?.[1] || html).slice(0, 4000),
+  };
+}
+
 export const kariyerScanner: JobScanner = {
   id: 'kariyer',
   name: 'Kariyer.net',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (ctx.searchScope === 'international') {
       return [];
     }
 
     const results: DiscoveredJob[] = [];
     const seenIds = new Set<string>();
-    const trList = (ctx.trQueries && ctx.trQueries.length > 0 ? ctx.trQueries : ctx.queries).slice(0, 7);
-    const enList = (ctx.enQueries || []).slice(0, 2);
+    const trList = (ctx.trQueries && ctx.trQueries.length > 0 ? ctx.trQueries : ctx.queries).slice(0, 8);
+    const enList = (ctx.enQueries || []).slice(0, 3);
     const searchKeywords = Array.from(new Set([...trList, ...enList]));
     const allQueries = Array.from(new Set([...ctx.queries, ...trList, ...enList]));
 
@@ -114,22 +148,26 @@ export const kariyerScanner: JobScanner = {
     if (ctx.internshipOnly) {
       searchUrls.push('https://www.kariyer.net/is-ilanlari/stajyer');
       searchUrls.push('https://www.kariyer.net/is-ilanlari/stajyer?cp=2');
+      searchUrls.push('https://www.kariyer.net/is-ilanlari/stajyer?cp=3');
     }
     for (const kw of searchKeywords) {
       searchUrls.push(`https://www.kariyer.net/is-ilanlari?kw=${encodeURIComponent(kw)}`);
     }
 
     const cityFilters = ctx.locations
-      .map((l) => l.toLowerCase().trim())
-      .filter((l) => l && !/remote|uzaktan|europe|eu/i.test(l));
+      .map((l) => foldTrAscii(l).trim())
+      .filter((l) => l && !/^(remote|uzaktan|europe|eu|turkiye|turkey)$/i.test(l));
 
     let browserAttempted = false;
+    let detailFetches = 0;
+    const maxDetailFetches = 14;
 
-    for (const url of searchUrls.slice(0, 12)) {
+    for (const url of searchUrls.slice(0, 14)) {
       let cards: ReturnType<typeof parseKariyerHtml> = [];
 
       try {
         const res = await politeFetch(url, { timeoutMs: 12000, retries: 1 });
+        if (res.status === 429 && d) d.rateLimited = true;
         if (res.ok) {
           cards = parseKariyerHtml(await res.text());
         }
@@ -137,8 +175,6 @@ export const kariyerScanner: JobScanner = {
         cards = [];
       }
 
-      // Crucial fix: previously if res.ok returned an empty SPA/Cloudflare shell, `html` was truthy
-      // so Playwright fallback never executed! Now fallback triggers when cards.length === 0.
       if (cards.length === 0 && ctx.allowBrowser !== false && !browserAttempted) {
         browserAttempted = true;
         const handle = await openScraperPage({ language: 'tr' }).catch(() => null);
@@ -161,38 +197,92 @@ export const kariyerScanner: JobScanner = {
       }
 
       for (const c of cards) {
-        if (seenIds.has(c.id)) continue;
+        if (seenIds.has(c.id)) {
+          if (d) d.droppedDuplicate++;
+          continue;
+        }
         seenIds.add(c.id);
+        if (d) d.fetchedRaw++;
 
-        if (isNoiseOrOffTargetPosting(c.title)) continue;
-        if (ctx.internshipOnly && !isInternshipPosting(c.title)) continue;
-        if (ctx.internshipOnly && isSeniorExclusion(c.title)) continue;
-        if (!matchesAnyQuery(`${c.title} ${c.company}`, allQueries, ctx.internshipOnly)) continue;
+        if (isNoiseOrOffTargetPosting(c.title, '', ctx.excludedKeywords, allQueries)) {
+          if (d) d.droppedNoise++;
+          continue;
+        }
+
+        const cardIsIntern = isInternshipPosting(c.title);
+        if (ctx.internshipOnly && (!cardIsIntern || isSeniorExclusion(c.title))) {
+          if (d) d.droppedNonIntern++;
+          continue;
+        }
 
         if (cityFilters.length > 0 && c.location !== 'Türkiye') {
-          const locLower = c.location.toLowerCase();
+          const locFolded = foldTrAscii(c.location);
           const matchesCity =
-            cityFilters.some((city) => locLower.includes(city)) ||
-            locLower.includes('istanbul') ||
-            locLower.includes('i̇stanbul') ||
-            locLower.includes('uzaktan') ||
-            locLower.includes('remote');
-          if (!matchesCity && !locLower.includes('türkiye')) continue;
+            cityFilters.some((city) => locFolded.includes(city)) ||
+            locFolded.includes('uzaktan') ||
+            locFolded.includes('remote') ||
+            locFolded.includes('turkiye');
+          if (!matchesCity) {
+            if (d) d.droppedLocation++;
+            continue;
+          }
+        }
+
+        let company = c.company;
+        let description = `${c.title} at ${c.company} (${c.location})`;
+        let queryMatched = matchesAnyQuery(`${c.title} ${company}`, allQueries, ctx.internshipOnly);
+
+        // Many Turkish employers title internships generically ("Uzun Dönem Stajyer", "Aday Mühendis",
+        // "Zorunlu Stajyer") and list target departments inside the body — inspect detail HTML before dropping!
+        if (!queryMatched && hasGenericInternshipTitleOnly(c.title) && detailFetches < maxDetailFetches) {
+          detailFetches++;
+          try {
+            const dRes = await politeFetch(c.url, { timeoutMs: 9000, retries: 0 });
+            if (dRes.ok) {
+              const detail = parseKariyerDetailHtml(await dRes.text());
+              if (detail.company && company === 'Kariyer.net Employer') {
+                company = detail.company.slice(0, 80);
+              }
+              if (detail.description.length > 40) {
+                description = detail.description;
+              }
+              queryMatched = matchesAnyQuery(
+                `${c.title} ${company} ${description.slice(0, 1800)}`,
+                allQueries,
+                ctx.internshipOnly
+              );
+            }
+          } catch {
+            // Keep card-level metadata if detail request fails
+          }
+        }
+
+        if (!queryMatched) {
+          if (d) d.droppedQuery++;
+          continue;
+        }
+
+        if (isNoiseOrOffTargetPosting(c.title, description, ctx.excludedKeywords, allQueries)) {
+          if (d) d.droppedNoise++;
+          continue;
         }
 
         results.push({
           source: 'kariyer',
           externalId: c.id,
           title: c.title,
-          company: c.company,
+          company,
           location: c.location,
-          workMode: /uzaktan|remote/i.test(`${c.title} ${c.location}`) ? 'Remote' : '',
+          workMode: /uzaktan|remote/i.test(`${c.title} ${c.location} ${description.slice(0, 400)}`)
+            ? 'Remote'
+            : '',
           url: c.url,
           applyUrl: c.url,
           applyStrategy: 'generic_form',
-          description: `${c.title} at ${c.company} (${c.location})`,
+          applyEmail: extractEmailFromText(description),
+          description,
           isInternational: false,
-          isInternship: isInternshipPosting(c.title),
+          isInternship: isInternshipPosting(c.title, description),
         });
       }
     }

@@ -1,6 +1,8 @@
 node_modules
 dist
 data
+deployment/truenas-docker/data
+deployment/truenas-docker/.env
 .env
 .git
-sahibinden-alerts
+*.log

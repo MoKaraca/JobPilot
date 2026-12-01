@@ -1,5 +1,5 @@
 import { detectApplyStrategy } from '../automation/ats-detector.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import {
   canonicalExternalId,
   extractEmailFromText,
@@ -15,7 +15,8 @@ import {
 export const remoteApisScanner: JobScanner = {
   id: 'remote_apis',
   name: 'Remotive / Himalayas / Jobicy (Remote EU & Global)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (!ctx.internationalEnabled || ctx.searchScope === 'domestic') {
       return [];
     }
@@ -23,13 +24,16 @@ export const remoteApisScanner: JobScanner = {
     const results: DiscoveredJob[] = [];
     const seen = new Set<string>();
 
-    // Always query English tech terms on English-only remote APIs (never send Turkish queries!)
+    // Query user's English search terms directly (no hardcoded tech-only prefix)
     const enQueries =
       ctx.enQueries && ctx.enQueries.length > 0
         ? ctx.enQueries
         : ctx.queries.filter((q) => !/[çğıöşüÇĞİÖŞÜ]|\bstaj/i.test(q));
+    const cleanedStems = enQueries
+      .map((q) => q.replace(/\b(intern|internship|trainee|working\s*student)\b/gi, '').trim())
+      .filter((s) => s.length >= 2);
     const remotiveTerms = Array.from(
-      new Set(['security', 'devops', ...enQueries.slice(0, 2).map((q) => q.replace(/\bintern\w*\b/gi, '').trim())].filter(Boolean))
+      new Set(cleanedStems.length > 0 ? cleanedStems : ['intern'])
     ).slice(0, 3);
 
     const tasks = [
@@ -59,13 +63,18 @@ export const remoteApisScanner: JobScanner = {
             const extId = `remotive-${j.id}`;
             if (seen.has(extId)) continue;
             seen.add(extId);
+            if (d) d.fetchedRaw++;
 
-            if (isNoiseOrOffTargetPosting(j.title)) continue;
+            if (isNoiseOrOffTargetPosting(j.title, '', ctx.excludedKeywords, enQueries)) {
+              if (d) d.droppedNoise++;
+              continue;
+            }
             const loc = j.candidate_required_location || 'Worldwide';
             if (
               !isEuropeanOrRemoteLocation(loc, ctx.targetCountries) &&
               !/worldwide|anywhere|emea|europe/i.test(loc)
             ) {
+              if (d) d.droppedLocation++;
               continue;
             }
             const desc = stripHtml(j.description || '');
@@ -73,8 +82,10 @@ export const remoteApisScanner: JobScanner = {
               j.job_type || '',
               ...(j.tags || []),
             ]);
-            if (ctx.internshipOnly && !isIntern) continue;
-            if (ctx.internshipOnly && isSeniorExclusion(j.title)) continue;
+            if (ctx.internshipOnly && (!isIntern || isSeniorExclusion(j.title))) {
+              if (d) d.droppedNonIntern++;
+              continue;
+            }
             if (
               !matchesAnyQuery(
                 `${j.title} ${(j.tags || []).join(' ')} ${desc.slice(0, 500)}`,
@@ -82,6 +93,7 @@ export const remoteApisScanner: JobScanner = {
                 ctx.internshipOnly
               )
             ) {
+              if (d) d.droppedQuery++;
               continue;
             }
 
@@ -132,8 +144,12 @@ export const remoteApisScanner: JobScanner = {
           const extId = canonicalExternalId(url || `${j.companyName}-${j.title}`, 'himalayas');
           if (seen.has(extId)) continue;
           seen.add(extId);
+          if (d) d.fetchedRaw++;
 
-          if (isNoiseOrOffTargetPosting(j.title)) continue;
+          if (isNoiseOrOffTargetPosting(j.title, '', ctx.excludedKeywords, enQueries)) {
+            if (d) d.droppedNoise++;
+            continue;
+          }
           const locStr =
             j.locationRestrictions && j.locationRestrictions.length > 0
               ? j.locationRestrictions.join(', ')
@@ -143,6 +159,7 @@ export const remoteApisScanner: JobScanner = {
             j.locationRestrictions.length > 0 &&
             !isEuropeanOrRemoteLocation(locStr, ctx.targetCountries)
           ) {
+            if (d) d.droppedLocation++;
             continue;
           }
 
@@ -151,8 +168,10 @@ export const remoteApisScanner: JobScanner = {
             j.employmentType || '',
             ...(j.categories || []),
           ]);
-          if (ctx.internshipOnly && !isIntern) continue;
-          if (ctx.internshipOnly && isSeniorExclusion(j.title)) continue;
+          if (ctx.internshipOnly && (!isIntern || isSeniorExclusion(j.title))) {
+            if (d) d.droppedNonIntern++;
+            continue;
+          }
           if (
             !matchesAnyQuery(
               `${j.title} ${(j.categories || []).join(' ')} ${desc.slice(0, 500)}`,
@@ -160,6 +179,7 @@ export const remoteApisScanner: JobScanner = {
               ctx.internshipOnly
             )
           ) {
+            if (d) d.droppedQuery++;
             continue;
           }
 
@@ -206,16 +226,25 @@ export const remoteApisScanner: JobScanner = {
           const extId = `jobicy-${j.id}`;
           if (seen.has(extId)) continue;
           seen.add(extId);
+          if (d) d.fetchedRaw++;
 
+          if (isNoiseOrOffTargetPosting(j.jobTitle, '', ctx.excludedKeywords, enQueries)) {
+            if (d) d.droppedNoise++;
+            continue;
+          }
           const loc = j.jobGeo || 'Anywhere';
           if (!isEuropeanOrRemoteLocation(loc, ctx.targetCountries) && !/anywhere|worldwide|europe|emea/i.test(loc)) {
+            if (d) d.droppedLocation++;
             continue;
           }
           const desc = stripHtml(j.jobDescription || '');
           const isIntern = isInternshipPosting(j.jobTitle, desc, j.jobType || []);
-          if (ctx.internshipOnly && !isIntern) continue;
-          if (ctx.internshipOnly && isSeniorExclusion(j.jobTitle)) continue;
+          if (ctx.internshipOnly && (!isIntern || isSeniorExclusion(j.jobTitle))) {
+            if (d) d.droppedNonIntern++;
+            continue;
+          }
           if (!matchesAnyQuery(`${j.jobTitle} ${desc.slice(0, 500)}`, ctx.queries, ctx.internshipOnly)) {
+            if (d) d.droppedQuery++;
             continue;
           }
 

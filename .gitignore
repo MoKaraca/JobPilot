@@ -1,5 +1,7 @@
 node_modules/
 dist/
 data/
+deployment/truenas-docker/data/
+deployment/truenas-docker/.env
 .env
 *.log

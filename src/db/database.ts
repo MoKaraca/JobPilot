@@ -55,6 +55,7 @@ export const DEFAULT_ATS_COMPANY_SLUGS = [
   'lever:dreamgames',
   'lever:useinsider',
   'lever:getir',
+  'lever:getmidas',
   'lever:picussecurity',
   'lever:socradar',
   'lever:palantir',
@@ -64,6 +65,26 @@ export const DEFAULT_ATS_COMPANY_SLUGS = [
   'workable:brandefense',
   'workable:malwation',
   'smartrecruiters:BoschGroup',
+  'smartrecruiters:BSH',
+  'smartrecruiters:AVL',
+  'smartrecruiters:NielsenIQ',
+];
+
+export const ENGINEERING_EXCLUDED_KEYWORDS_PRESET = [
+  'sales representative',
+  'satış uzman',
+  'pazarlama uzman',
+  'muhasebe',
+  'accounting',
+  'recruiter',
+  'talent acquisition',
+  'insan kaynakları',
+  'legal counsel',
+  'avukat',
+  'customer support',
+  'müşteri temsilcisi',
+  'mağaza müdür',
+  'kasiyer',
 ];
 
 export const DEFAULT_ENABLED_BOARDS = [
@@ -315,7 +336,9 @@ export interface AutomationSettings {
   maxDailyApplies: number;
   enabledBoards: string[];
   searchQueries: string[];
+  excludedKeywords: string[];
   customCareerUrls: string[];
+  obsidianBrainDir: string;
   emailEnabled: boolean;
   smtpHost: string;
   smtpPort: number;
@@ -364,6 +387,30 @@ export interface ScanSourceStat {
   droppedLocation?: number;
   droppedNonIntern?: number;
   rateLimited?: boolean;
+  statusNote?: string;
+}
+
+export type AssistantDocType =
+  | 'internship_motivation'
+  | 'cover_letter'
+  | 'application_email'
+  | 'company_intro'
+  | 'question_answer'
+  | 'cv_summary'
+  | 'freeform';
+
+export interface SavedAssistantDocument {
+  id: number;
+  jobId: number | null;
+  docType: AssistantDocType;
+  title: string;
+  company: string;
+  roleTitle: string;
+  language: 'tr' | 'en';
+  content: string;
+  promptContext: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ScanRunRecord {
@@ -425,23 +472,23 @@ export function initDatabase(dbPath: string): DatabaseSync {
       headline TEXT DEFAULT '',
       email TEXT DEFAULT '',
       phone TEXT DEFAULT '',
-      city TEXT DEFAULT 'İstanbul',
+      city TEXT DEFAULT '',
       district TEXT DEFAULT '',
-      country TEXT DEFAULT 'Turkey',
+      country TEXT DEFAULT '',
       linkedinUrl TEXT DEFAULT '',
       githubUrl TEXT DEFAULT '',
       portfolioUrl TEXT DEFAULT '',
-      languages TEXT DEFAULT 'Turkish, English',
+      languages TEXT DEFAULT '',
       militaryStatus TEXT DEFAULT '',
       driverLicense TEXT DEFAULT '',
       noticePeriod TEXT DEFAULT '',
       salaryExpectation TEXT DEFAULT '',
       targetRoles TEXT DEFAULT '[]',
-      targetLocations TEXT DEFAULT '["İstanbul", "Remote"]',
-      workModes TEXT DEFAULT '["Remote", "Hybrid"]',
+      targetLocations TEXT DEFAULT '[]',
+      workModes TEXT DEFAULT '["Remote", "Hybrid", "On-site"]',
       dealbreakers TEXT DEFAULT '[]',
       bio TEXT DEFAULT '',
-      toneRules TEXT DEFAULT 'Warm, confident, concise, natural human tone. Never sound robotic or overly corporate.',
+      toneRules TEXT DEFAULT 'Direct, concise, natural human tone. Zero corporate clichés or robotic phrasing.',
       updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -590,28 +637,32 @@ export function initDatabase(dbPath: string): DatabaseSync {
       isDefault INTEGER DEFAULT 0,
       createdAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS saved_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      jobId INTEGER DEFAULT NULL,
+      docType TEXT NOT NULL DEFAULT 'cover_letter',
+      title TEXT NOT NULL,
+      company TEXT DEFAULT '',
+      roleTitle TEXT DEFAULT '',
+      language TEXT DEFAULT 'en',
+      content TEXT NOT NULL,
+      promptContext TEXT DEFAULT '',
+      createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
+      updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
-  // Idempotent schema migrations for profile (Erasmus+ Staj & Academic)
+  // Idempotent schema migrations for profile (Academic & International Mobility)
   ensureColumn(instance, 'profile', 'university', "TEXT DEFAULT ''");
   ensureColumn(instance, 'profile', 'studyLevel', "TEXT DEFAULT ''");
   ensureColumn(instance, 'profile', 'expectedGraduation', "TEXT DEFAULT ''");
   ensureColumn(instance, 'profile', 'gpa', "TEXT DEFAULT ''");
-  ensureColumn(instance, 'profile', 'nationality', "TEXT DEFAULT 'Turkish'");
-  ensureColumn(
-    instance,
-    'profile',
-    'euWorkAuthorization',
-    "TEXT DEFAULT 'Eligible for EU Erasmus+ traineeship / student internship visa'"
-  );
-  ensureColumn(instance, 'profile', 'erasmusEligible', 'INTEGER DEFAULT 1');
-  ensureColumn(
-    instance,
-    'profile',
-    'erasmusGrantInfo',
-    "TEXT DEFAULT 'Eligible for an EU Erasmus+ Traineeship grant through my university (Learning Agreement for Traineeships, 2-6 months).'"
-  );
-  ensureColumn(instance, 'profile', 'internshipDuration', "TEXT DEFAULT '3-6 months'");
+  ensureColumn(instance, 'profile', 'nationality', "TEXT DEFAULT ''");
+  ensureColumn(instance, 'profile', 'euWorkAuthorization', "TEXT DEFAULT ''");
+  ensureColumn(instance, 'profile', 'erasmusEligible', 'INTEGER DEFAULT 0');
+  ensureColumn(instance, 'profile', 'erasmusGrantInfo', "TEXT DEFAULT ''");
+  ensureColumn(instance, 'profile', 'internshipDuration', "TEXT DEFAULT ''");
   ensureColumn(instance, 'profile', 'availableStartDate', "TEXT DEFAULT ''");
   ensureColumn(
     instance,
@@ -674,6 +725,8 @@ export function initDatabase(dbPath: string): DatabaseSync {
   ensureColumn(instance, 'automation_settings', 'jobRetentionDays', 'INTEGER DEFAULT 7');
   ensureColumn(instance, 'automation_settings', 'highMatchRetentionDays', 'INTEGER DEFAULT 30');
   ensureColumn(instance, 'automation_settings', 'domScanCron', "TEXT DEFAULT '35 8,19 * * *'");
+  ensureColumn(instance, 'automation_settings', 'excludedKeywords', "TEXT DEFAULT '[]'");
+  ensureColumn(instance, 'automation_settings', 'obsidianBrainDir', "TEXT DEFAULT ''");
   ensureColumn(instance, 'automation_settings', 'migratedV2', 'INTEGER DEFAULT 0');
   ensureColumn(instance, 'automation_settings', 'migratedV3', 'INTEGER DEFAULT 0');
 
@@ -736,17 +789,6 @@ export function initDatabase(dbPath: string): DatabaseSync {
           .run();
       }
 
-      // 3. Remove unverified memories (Plex on TrueNAS, TrueNAS Fork, physical 10G SIEM testbed)
-      instance
-        .prepare(
-          `DELETE FROM memories
-           WHERE content LIKE '%Plex%'
-              OR title LIKE '%TrueNAS Fork%'
-              OR content LIKE '%10G switch%'
-              OR content LIKE '%physical testbed%'`
-        )
-        .run();
-
       const boards = parseJson<string[]>(v3Row.enabledBoards, DEFAULT_ENABLED_BOARDS);
       if (!boards.includes('vizyoner_genc')) {
         boards.splice(1, 0, 'vizyoner_genc');
@@ -779,6 +821,45 @@ export function initDatabase(dbPath: string): DatabaseSync {
           nextCron,
           hasUploadedCv ? 1 : 0
         );
+    }
+  }
+
+  // V4 migration: existing installs previously relied on a hardcoded non-engineering blocklist.
+  // Seed it once as an editable setting (fresh installs stay empty / career-neutral).
+  ensureColumn(instance, 'automation_settings', 'migratedV4', 'INTEGER DEFAULT 0');
+  {
+    const v4 = instance
+      .prepare('SELECT migratedV4, excludedKeywords FROM automation_settings WHERE id = 1')
+      .get() as { migratedV4?: number; excludedKeywords?: string } | undefined;
+    if (v4 && !v4.migratedV4) {
+      const existingInstall =
+        (instance.prepare('SELECT COUNT(*) as c FROM jobs').get() as { c: number }).c > 0 ||
+        (instance.prepare("SELECT COUNT(*) as c FROM automation_settings WHERE migratedV3 = 1").get() as { c: number }).c > 0;
+      const current = parseJson<string[]>(v4.excludedKeywords, []);
+      if (existingInstall && current.length === 0) {
+        instance
+          .prepare('UPDATE automation_settings SET excludedKeywords = ?, migratedV4 = 1 WHERE id = 1')
+          .run(
+            JSON.stringify([
+              ...ENGINEERING_EXCLUDED_KEYWORDS_PRESET,
+              'finans',
+              'finance intern',
+              'legal intern',
+              'hukuk',
+              'pazarlama',
+              'marketing intern',
+              'satış',
+              'sales intern',
+              'muhasebe',
+              'insan kaynakları',
+              'hr intern',
+              'lojistik',
+              'dış ticaret',
+            ])
+          );
+      } else {
+        instance.prepare('UPDATE automation_settings SET migratedV4 = 1 WHERE id = 1').run();
+      }
     }
   }
 
@@ -819,7 +900,7 @@ export function getProfile(database = getDb()): UserProfile {
     phone: String(row.phone || ''),
     city: String(row.city || ''),
     district: String(row.district || ''),
-    country: String(row.country || 'Turkey'),
+    country: String(row.country || ''),
     linkedinUrl: String(row.linkedinUrl || ''),
     githubUrl: String(row.githubUrl || ''),
     portfolioUrl: String(row.portfolioUrl || ''),
@@ -838,16 +919,11 @@ export function getProfile(database = getDb()): UserProfile {
     studyLevel: String(row.studyLevel || ''),
     expectedGraduation: String(row.expectedGraduation || ''),
     gpa: String(row.gpa || ''),
-    nationality: String(row.nationality || 'Turkish'),
-    euWorkAuthorization: String(
-      row.euWorkAuthorization ?? 'Eligible for EU Erasmus+ traineeship / student internship visa'
-    ),
-    erasmusEligible: row.erasmusEligible === undefined ? true : Boolean(row.erasmusEligible),
-    erasmusGrantInfo: String(
-      row.erasmusGrantInfo ??
-        'Eligible for an EU Erasmus+ Traineeship grant through my university (Learning Agreement for Traineeships, 2-6 months).'
-    ),
-    internshipDuration: String(row.internshipDuration || '3-6 months'),
+    nationality: String(row.nationality || ''),
+    euWorkAuthorization: String(row.euWorkAuthorization || ''),
+    erasmusEligible: Boolean(row.erasmusEligible),
+    erasmusGrantInfo: String(row.erasmusGrantInfo || ''),
+    internshipDuration: String(row.internshipDuration || ''),
     availableStartDate: String(row.availableStartDate || ''),
     targetCountries: parseJson<string[]>(row.targetCountries as string, DEFAULT_TARGET_COUNTRIES),
     updatedAt: String(row.updatedAt || ''),
@@ -1634,7 +1710,9 @@ export function getAutomationSettings(database = getDb()): AutomationSettings {
     maxDailyApplies: Number(row.maxDailyApplies ?? 10),
     enabledBoards: parseJson<string[]>(row.enabledBoards as string, DEFAULT_ENABLED_BOARDS),
     searchQueries: parseJson<string[]>(row.searchQueries as string, []),
+    excludedKeywords: parseJson<string[]>(row.excludedKeywords as string, []),
     customCareerUrls: parseJson<string[]>(row.customCareerUrls as string, []),
+    obsidianBrainDir: String(row.obsidianBrainDir || config.obsidianBrainDir || ''),
     emailEnabled: Boolean(row.emailEnabled),
     smtpHost: String(row.smtpHost || config.smtp.host || ''),
     smtpPort: Number(row.smtpPort || config.smtp.port || 587),
@@ -1687,7 +1765,8 @@ export function updateAutomationSettings(
     .prepare(
       `UPDATE automation_settings SET
         scanEnabled = ?, scanCron = ?, autoApplyEnabled = ?, minMatchScore = ?,
-        maxDailyApplies = ?, enabledBoards = ?, searchQueries = ?, customCareerUrls = ?,
+        maxDailyApplies = ?, enabledBoards = ?, searchQueries = ?, excludedKeywords = ?, customCareerUrls = ?,
+        obsidianBrainDir = ?,
         emailEnabled = ?, smtpHost = ?, smtpPort = ?, smtpUser = ?, smtpPass = ?, notifyEmail = ?,
         aiProvider = ?, mistralApiKey = ?, mistralFastModel = ?, mistralSmartModel = ?, mistralEmbedModel = ?,
         customApiBaseUrl = ?, customApiKey = ?, customFastModel = ?, customSmartModel = ?, customEmbedModel = ?,
@@ -1706,7 +1785,9 @@ export function updateAutomationSettings(
       merged.maxDailyApplies,
       JSON.stringify(merged.enabledBoards),
       JSON.stringify(merged.searchQueries),
+      JSON.stringify(merged.excludedKeywords || []),
       JSON.stringify(merged.customCareerUrls),
+      merged.obsidianBrainDir || '',
       merged.emailEnabled ? 1 : 0,
       merged.smtpHost,
       merged.smtpPort,
@@ -1965,4 +2046,101 @@ export function resolveCvFileForJob(
   }
 
   return null;
+}
+
+function mapSavedDocumentRow(row: Record<string, unknown>): SavedAssistantDocument {
+  return {
+    id: Number(row.id),
+    jobId: row.jobId !== null && row.jobId !== undefined ? Number(row.jobId) : null,
+    docType: String(row.docType || 'cover_letter') as AssistantDocType,
+    title: String(row.title || ''),
+    company: String(row.company || ''),
+    roleTitle: String(row.roleTitle || ''),
+    language: String(row.language) === 'tr' ? 'tr' : 'en',
+    content: String(row.content || ''),
+    promptContext: String(row.promptContext || ''),
+    createdAt: String(row.createdAt || ''),
+    updatedAt: String(row.updatedAt || ''),
+  };
+}
+
+export function saveAssistantDocument(
+  input: {
+    jobId?: number | null;
+    docType: AssistantDocType;
+    title: string;
+    company?: string;
+    roleTitle?: string;
+    language: 'tr' | 'en';
+    content: string;
+    promptContext?: string;
+  },
+  database = getDb()
+): SavedAssistantDocument {
+  const res = database
+    .prepare(
+      `INSERT INTO saved_documents (jobId, docType, title, company, roleTitle, language, content, promptContext)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.jobId ?? null,
+      input.docType,
+      input.title,
+      input.company || '',
+      input.roleTitle || '',
+      input.language,
+      input.content,
+      input.promptContext || ''
+    );
+  const row = database
+    .prepare('SELECT * FROM saved_documents WHERE id = ?')
+    .get(res.lastInsertRowid) as Record<string, unknown>;
+  return mapSavedDocumentRow(row);
+}
+
+export function updateAssistantDocument(
+  id: number,
+  patch: Partial<Pick<SavedAssistantDocument, 'title' | 'content' | 'language' | 'jobId'>>,
+  database = getDb()
+): SavedAssistantDocument | null {
+  const existing = getAssistantDocument(id, database);
+  if (!existing) return null;
+  const merged = { ...existing, ...patch };
+  database
+    .prepare(
+      `UPDATE saved_documents
+       SET title = ?, content = ?, language = ?, jobId = ?, updatedAt = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    )
+    .run(merged.title, merged.content, merged.language, merged.jobId ?? null, id);
+  return getAssistantDocument(id, database);
+}
+
+export function getAssistantDocument(
+  id: number,
+  database = getDb()
+): SavedAssistantDocument | null {
+  const row = database
+    .prepare('SELECT * FROM saved_documents WHERE id = ?')
+    .get(id) as Record<string, unknown> | undefined;
+  return row ? mapSavedDocumentRow(row) : null;
+}
+
+export function listAssistantDocuments(
+  jobId?: number | null,
+  database = getDb()
+): SavedAssistantDocument[] {
+  const rows =
+    jobId !== undefined && jobId !== null
+      ? (database
+          .prepare('SELECT * FROM saved_documents WHERE jobId = ? ORDER BY updatedAt DESC, id DESC')
+          .all(jobId) as Record<string, unknown>[])
+      : (database
+          .prepare('SELECT * FROM saved_documents ORDER BY updatedAt DESC, id DESC LIMIT 200')
+          .all() as Record<string, unknown>[]);
+  return rows.map(mapSavedDocumentRow);
+}
+
+export function deleteAssistantDocument(id: number, database = getDb()): void {
+  database.prepare('DELETE FROM saved_documents WHERE id = ?').run(id);
 }

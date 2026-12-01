@@ -16,17 +16,20 @@ import { runJobScan } from '../scanners/index.js';
 import { sendAlert } from '../services/notifier.js';
 import { refreshScheduler } from '../services/scheduler.js';
 import {
+  formatMissingAiConfigError,
   generateJson,
   generateText,
   isAiConfigured,
   QuotaExceededError,
+  resolveActiveAiConfig,
 } from './ai.js';
 import {
   extractMemoriesFromConversation,
   saveMemoryWithEmbedding,
   searchRelevantMemories,
 } from './memory.js';
-import { buildUserChatSystemPrompt } from './persona.js';
+import { syncObsidianBrain } from './obsidian-sync.js';
+import { buildUserChatSystemPrompt, detectLanguageFromText } from './persona.js';
 
 type ChatAction =
   | { action: 'none' }
@@ -50,11 +53,15 @@ type ChatAction =
       };
     };
 
+const ACTION_INTENT_HINT_RX =
+  /\b(scan|tara|apply|başvur|basvur|queue|kuyruk|fill|doldur|list\s+jobs|show\s+jobs|ilanları\s+listele|enable|disable|etkinleştir|kapat|settings|ayarlar)\b/i;
+
 async function detectAndExecuteAction(
   userMessage: string,
   mode: 'chat' | 'interview'
 ): Promise<string | null> {
   if (mode === 'interview') return null;
+  if (!ACTION_INTENT_HINT_RX.test(userMessage)) return null;
 
   const decision = await generateJson<ChatAction>({
     tier: 'fast',
@@ -163,16 +170,17 @@ export async function handleUserChat(options: {
   addChatMessage('user', options.message, mode);
 
   if (!isAiConfigured()) {
-    const fallback =
-      'Mistral AI API is not configured yet. Add your MISTRAL_API_KEY in Settings → Mistral AI (or in .env) so I can think, score jobs, and apply in your voice.';
+    const fallback = formatMissingAiConfigError(resolveActiveAiConfig().provider);
     addChatMessage('assistant', fallback, mode);
     return { reply: fallback, learnedMemories: [] };
   }
 
   try {
+    await syncObsidianBrain({ force: false, embedMemories: false }).catch(() => {});
+    const userLanguage = detectLanguageFromText(options.message);
     const [profile, relevantMemories, voiceSamples, learnedMemories, actionResult] = await Promise.all([
       Promise.resolve(getProfile()),
-      searchRelevantMemories(options.message, 10),
+      searchRelevantMemories(options.message, 12),
       Promise.resolve(listVoiceSamples()),
       extractMemoriesFromConversation(options.message),
       detectAndExecuteAction(options.message, mode),
@@ -180,7 +188,7 @@ export async function handleUserChat(options: {
 
     const history = listChatMessages(14);
     const transcript = history
-      .map((m) => `${m.role === 'user' ? 'User' : 'Bot'}: ${m.content}`)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
       .join('\n\n');
 
     const systemInstruction = buildUserChatSystemPrompt({
@@ -188,18 +196,19 @@ export async function handleUserChat(options: {
       memories: relevantMemories,
       voiceSamples,
       mode,
+      userLanguage,
     });
 
     const settings = getAutomationSettings();
     const actionContext = actionResult
       ? `\n\n[EXECUTED ACTION RESULT — report these exact real results honestly]:\n${actionResult}`
-      : `\n\n[CURRENT PIPELINE SNAPSHOT]: Jobs in DB: ${listJobs().length}, International/Erasmus Mode: ${settings.internationalInternshipsEnabled}, Scheduled Scan: ${settings.scanEnabled}, Auto-Apply: ${settings.autoApplyEnabled}`;
+      : `\n\n[CURRENT PIPELINE SNAPSHOT]: Jobs in DB: ${listJobs().length}, International Mode: ${settings.internationalInternshipsEnabled}, Strict Internships: ${settings.internshipOnly}, Scheduled Scan: ${settings.scanEnabled}, Auto-Apply: ${settings.autoApplyEnabled}`;
 
     const reply = await generateText({
       tier: 'smart',
       systemInstruction,
-      prompt: `Recent conversation:\n${transcript}${actionContext}\n\nRespond naturally to the user's latest message in English.`,
-      temperature: 0.7,
+      prompt: `Recent conversation:\n${transcript}${actionContext}\n\nRespond naturally and helpfully to the user's latest message (matching the language they wrote in unless they requested a specific output language).`,
+      temperature: 0.6,
     });
 
     addChatMessage('assistant', reply, mode);
@@ -213,7 +222,7 @@ export async function handleUserChat(options: {
           'Your chat/interview hit the AI provider rate limit. Your message is saved—try again shortly.',
       });
       const msg =
-        "I hit the Mistral API rate/quota limit right now, so I've saved your message and created an alert. Try again in a moment and we'll pick up right where we left off.";
+        "I hit the AI provider's rate/quota limit right now, so I've saved your message and created an alert. Try again in a moment and we'll pick up right where we left off.";
       addChatMessage('assistant', msg, mode);
       return { reply: msg, learnedMemories: [] };
     }
@@ -226,7 +235,7 @@ export async function ingestResumeOrBio(rawText: string): Promise<{
   memoriesAdded: number;
 }> {
   if (!isAiConfigured()) {
-    throw new Error('MISTRAL_API_KEY is required to parse your CV/bio automatically.');
+    throw new Error(formatMissingAiConfigError(resolveActiveAiConfig().provider));
   }
 
   const parsed = await generateJson<{

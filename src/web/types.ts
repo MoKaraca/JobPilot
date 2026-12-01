@@ -86,6 +86,7 @@ export interface ObsidianSyncStatus {
   syncedNotes: string[];
   blockedPrivateNotes: string[];
   holdGuardrails: string[];
+  styleRules?: string[];
   memoriesSynced: number;
 }
 
@@ -179,7 +180,9 @@ export interface AutomationSettings {
   maxDailyApplies: number;
   enabledBoards: string[];
   searchQueries: string[];
+  excludedKeywords?: string[];
   customCareerUrls: string[];
+  obsidianBrainDir?: string;
   emailEnabled: boolean;
   smtpHost: string;
   smtpPort: number;
@@ -239,6 +242,34 @@ export interface ScanSourceStat {
   fetchedRaw?: number;
   droppedSeen?: number;
   droppedNoise?: number;
+  droppedNonIntern?: number;
+  droppedQuery?: number;
+  droppedLocation?: number;
+  rateLimited?: boolean;
+  statusNote?: string;
+}
+
+export type AssistantDocType =
+  | 'internship_motivation'
+  | 'cover_letter'
+  | 'application_email'
+  | 'company_intro'
+  | 'question_answer'
+  | 'cv_summary'
+  | 'freeform';
+
+export interface SavedAssistantDocument {
+  id: number;
+  jobId: number | null;
+  docType: AssistantDocType;
+  title: string;
+  company: string;
+  roleTitle: string;
+  language: 'tr' | 'en';
+  content: string;
+  promptContext: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ScanRunRecord {

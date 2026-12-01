@@ -1,5 +1,5 @@
 import { detectApplyStrategy } from '../automation/ats-detector.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import {
   extractEmailFromText,
   isInternshipPosting,
@@ -121,8 +121,9 @@ export function parseLinkedInDetailHtml(html: string): {
 
 export const linkedinScanner: JobScanner = {
   id: 'linkedin',
-  name: 'LinkedIn (TR & EU Internships)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  name: 'LinkedIn (TR & EU)',
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     const results: DiscoveredJob[] = [];
     const seenIds = new Set<string>();
     const searchTasks: Array<{
@@ -135,44 +136,46 @@ export const linkedinScanner: JobScanner = {
     }> = [];
 
     const trOnly = (ctx.trQueries || []).filter((q) =>
-      /[çğıöşüÇĞİÖŞÜ]|\b(staj|stajyer|stajyeri|mühendis|aday)\b/i.test(q)
+      /[çğıöşüÇĞİÖŞÜ]|\b(staj|stajyer|stajyeri|mühendis|muhendis|aday|uzun\s+dönem)\b/i.test(q)
     );
     const enQueries = (ctx.enQueries && ctx.enQueries.length > 0 ? ctx.enQueries : ctx.queries).slice(0, 6);
     const trQueries = Array.from(
       new Set([
-        ...(trOnly.length > 0 ? trOnly : ctx.trQueries || ctx.queries).slice(0, 6),
+        ...(trOnly.length > 0 ? trOnly : ctx.trQueries || ctx.queries).slice(0, 7),
         ...enQueries.slice(0, 5),
       ])
     );
+    const allQueries = Array.from(new Set([...ctx.queries, ...enQueries, ...trQueries]));
 
     if (ctx.searchScope !== 'international') {
       const trLoc = 'Turkey';
       const domesticList = trQueries.length > 0 ? trQueries : ctx.queries.slice(0, 8);
       for (const [idx, q] of domesticList.entries()) {
+        const isInternQuery = /\b(intern|staj|stajyer|trainee|aday)\b/i.test(q);
         searchTasks.push({
           query: q,
           location: trLoc,
           isIntl: false,
-          useExpFilter: ctx.internshipOnly || /\b(intern|staj|stajyer|trainee)\b/i.test(q),
+          useExpFilter: ctx.internshipOnly || isInternQuery,
           start: '0',
           tpr: 'r2592000',
         });
-        // LinkedIn Guest API returns 10 cards per page; fetch page 2 (start=10) on top domestic queries
         if (idx < 4) {
           searchTasks.push({
             query: q,
             location: trLoc,
             isIntl: false,
-            useExpFilter: ctx.internshipOnly || /\b(intern|staj|stajyer|trainee)\b/i.test(q),
+            useExpFilter: ctx.internshipOnly || isInternQuery,
             start: '10',
             tpr: 'r2592000',
           });
         }
       }
+      // Many Turkish companies forget to tag f_E=1 ("Internship") on LinkedIn when posting "Stajyer" / "Aday Mühendis"
       if (ctx.internshipOnly) {
         const explicitInternQueries = domesticList
-          .filter((q) => /\b(intern|internship|staj|stajyer|stajyeri)\b/i.test(q))
-          .slice(0, 3);
+          .filter((q) => /\b(intern|internship|staj|stajyer|stajyeri|aday\s*m[uü]hendis)\b/i.test(q))
+          .slice(0, 4);
         for (const q of explicitInternQueries) {
           searchTasks.push({
             query: q,
@@ -194,13 +197,14 @@ export const linkedinScanner: JobScanner = {
         .slice(0, 5);
 
       for (const q of enQueries.slice(0, 4)) {
-        const internQuery = /\b(intern|trainee|werkstudent)\b/i.test(q) ? q : `${q} Intern`;
+        const hasInternWord = /\b(intern|trainee|werkstudent|working\s*student)\b/i.test(q);
+        const searchQuery = ctx.internshipOnly && !hasInternWord ? `${q} Intern` : q;
         for (const country of countries) {
           searchTasks.push({
-            query: internQuery,
+            query: searchQuery,
             location: country,
             isIntl: true,
-            useExpFilter: true,
+            useExpFilter: ctx.internshipOnly || hasInternWord,
             start: '0',
             tpr: 'r604800',
           });
@@ -213,7 +217,13 @@ export const linkedinScanner: JobScanner = {
     let consecutive429 = 0;
 
     for (const task of searchTasks) {
-      if (consecutive429 >= 2) break;
+      if (consecutive429 >= 2) {
+        if (d) {
+          d.rateLimited = true;
+          d.notes.push('LinkedIn Guest API rate-limited (HTTP 429)');
+        }
+        break;
+      }
 
       const params = new URLSearchParams({
         keywords: task.query,
@@ -230,6 +240,7 @@ export const linkedinScanner: JobScanner = {
         const res = await politeFetch(searchUrl, { timeoutMs: 12000, retries: 1 });
         if (res.status === 429) {
           consecutive429++;
+          if (d) d.rateLimited = true;
           await new Promise((r) => setTimeout(r, 3200));
           continue;
         }
@@ -240,13 +251,21 @@ export const linkedinScanner: JobScanner = {
         const cards = parseLinkedInGuestCards(html);
 
         for (const c of cards) {
-          if (seenIds.has(c.id)) continue;
+          if (seenIds.has(c.id)) {
+            if (d) d.droppedDuplicate++;
+            continue;
+          }
           seenIds.add(c.id);
+          if (d) d.fetchedRaw++;
 
-          if (isNoiseOrOffTargetPosting(c.title)) continue;
-          if (ctx.internshipOnly && isSeniorExclusion(c.title)) continue;
-          const allQueries = Array.from(new Set([...ctx.queries, ...enQueries, ...trQueries]));
-          if (!matchesAnyQuery(`${c.title} ${c.company}`, allQueries, ctx.internshipOnly)) continue;
+          if (isNoiseOrOffTargetPosting(c.title, '', ctx.excludedKeywords, allQueries)) {
+            if (d) d.droppedNoise++;
+            continue;
+          }
+          if (ctx.internshipOnly && isSeniorExclusion(c.title)) {
+            if (d) d.droppedNonIntern++;
+            continue;
+          }
 
           let description = `${c.title} at ${c.company} (${c.location || task.location})`;
           let externalApplyUrl = '';
@@ -261,6 +280,7 @@ export const linkedinScanner: JobScanner = {
               );
               if (dRes.status === 429) {
                 consecutive429++;
+                if (d) d.rateLimited = true;
               } else if (dRes.ok) {
                 const detail = parseLinkedInDetailHtml(await dRes.text());
                 if (detail.closed) continue;
@@ -272,9 +292,19 @@ export const linkedinScanner: JobScanner = {
             }
           }
 
-          if (isNoiseOrOffTargetPosting(c.title, description)) continue;
+          if (isNoiseOrOffTargetPosting(c.title, description, ctx.excludedKeywords, allQueries)) {
+            if (d) d.droppedNoise++;
+            continue;
+          }
           const isIntern = isInternshipPosting(c.title, description);
-          if (ctx.internshipOnly && (!isIntern || isSeniorExclusion(c.title))) continue;
+          if (ctx.internshipOnly && (!isIntern || isSeniorExclusion(c.title))) {
+            if (d) d.droppedNonIntern++;
+            continue;
+          }
+          if (!matchesAnyQuery(`${c.title} ${c.company} ${description.slice(0, 900)}`, allQueries, ctx.internshipOnly)) {
+            if (d) d.droppedQuery++;
+            continue;
+          }
 
           const applyEmail = extractEmailFromText(description);
           const detected = detectApplyStrategy(c.url, externalApplyUrl, applyEmail, 'linkedin');
@@ -299,7 +329,7 @@ export const linkedinScanner: JobScanner = {
 
         await new Promise((r) => setTimeout(r, 1100));
       } catch {
-        // Continue to next search task
+        // Continue to next LinkedIn task
       }
     }
 

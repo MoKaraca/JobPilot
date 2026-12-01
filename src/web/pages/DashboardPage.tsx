@@ -469,53 +469,114 @@ export default function DashboardPage({
                 <thead>
                   <tr className="jp-section-kicker border-b border-white/[0.06]">
                     <th className="py-2 pr-2 font-medium">Source</th>
-                    <th className="py-2 px-2 text-right font-medium">Found</th>
-                    <th className="py-2 px-2 text-right font-medium">Filtered</th>
+                    <th className="py-2 px-2 text-right font-medium" title="Raw postings retrieved from source">
+                      Raw
+                    </th>
+                    <th
+                      className="py-2 px-2 text-right font-medium"
+                      title="Discarded by filters: i=non-intern, q=off-query, x=excluded/noise, l=location"
+                    >
+                      Filtered
+                    </th>
+                    <th className="py-2 px-2 text-right font-medium" title="Duplicate / already-seen listings">
+                      Dup
+                    </th>
                     <th className="py-2 px-2 text-right font-medium">Added</th>
                     <th className="py-2 px-2 text-right font-medium">Time</th>
                     <th className="py-2 pl-2 font-medium">State</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05]">
-                  {lastScan.sourceStats.map((st) => (
-                    <tr key={st.boardId} className="hover:bg-white/[0.02]">
-                      <td className="py-2 pr-2 text-zinc-200 truncate max-w-[190px]" title={st.name}>
-                        {st.name}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums text-zinc-400">
-                        {st.discovered}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums text-zinc-500 text-[11px]">
-                        {(st.droppedSeen || 0) + (st.droppedNoise || 0) > 0
-                          ? `${st.droppedSeen || 0}s/${st.droppedNoise || 0}n`
-                          : '—'}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums font-medium text-emerald-400">
-                        {st.added}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums text-zinc-500">
-                        {(st.durationMs / 1000).toFixed(1)}s
-                      </td>
-                      <td className="py-2 pl-2">
-                        {st.error ? (
-                          <span
-                            className="inline-flex items-center gap-1 font-mono text-[10px] text-rose-400"
-                            title={st.error}
-                          >
-                            <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                            ERR
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-400">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                            OK
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {lastScan.sourceStats.map((st) => {
+                    const rawCount = st.fetchedRaw ?? st.discovered;
+                    const filterParts: string[] = [];
+                    if (st.droppedNonIntern) filterParts.push(`${st.droppedNonIntern}i`);
+                    if (st.droppedQuery) filterParts.push(`${st.droppedQuery}q`);
+                    if (st.droppedNoise) filterParts.push(`${st.droppedNoise}x`);
+                    if (st.droppedLocation) filterParts.push(`${st.droppedLocation}l`);
+                    const totalFiltered =
+                      (st.droppedNonIntern || 0) +
+                      (st.droppedQuery || 0) +
+                      (st.droppedNoise || 0) +
+                      (st.droppedLocation || 0);
+                    return (
+                      <tr
+                        key={st.boardId}
+                        className="hover:bg-white/[0.02]"
+                        title={st.statusNote || st.error || st.name}
+                      >
+                        <td className="py-2 pr-2 text-zinc-200 truncate max-w-[170px]" title={st.name}>
+                          {st.name}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums text-zinc-400">
+                          {rawCount}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums text-zinc-500 text-[11px]">
+                          {totalFiltered > 0 ? filterParts.join('/') : '—'}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums text-zinc-500 text-[11px]">
+                          {st.droppedSeen ? st.droppedSeen : '—'}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums font-medium text-emerald-400">
+                          {st.added}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums text-zinc-500">
+                          {(st.durationMs / 1000).toFixed(1)}s
+                        </td>
+                        <td className="py-2 pl-2">
+                          {st.error ? (
+                            <span
+                              className="inline-flex items-center gap-1 font-mono text-[10px] text-rose-400"
+                              title={st.error}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                              FAIL
+                            </span>
+                          ) : st.rateLimited ? (
+                            <span
+                              className="inline-flex items-center gap-1 font-mono text-[10px] text-amber-400"
+                              title={st.statusNote || 'Rate-limited (HTTP 429)'}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                              429
+                            </span>
+                          ) : rawCount === 0 ? (
+                            <span
+                              className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-500"
+                              title="Source returned 0 raw results"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" />
+                              EMPTY
+                            </span>
+                          ) : st.discovered === 0 && totalFiltered > 0 ? (
+                            <span
+                              className="inline-flex items-center gap-1 font-mono text-[10px] text-amber-300"
+                              title={st.statusNote || 'All raw results filtered out'}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-300" />
+                              FILT
+                            </span>
+                          ) : (
+                            <span
+                              className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-400"
+                              title={st.statusNote || 'OK'}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                              OK
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
+              <div className="pt-2 text-[10px] text-zinc-500 font-mono">
+                Filtered legend: <span className="text-zinc-400">i</span>=non-intern ·{' '}
+                <span className="text-zinc-400">q</span>=off-query ·{' '}
+                <span className="text-zinc-400">x</span>=excluded/noise ·{' '}
+                <span className="text-zinc-400">l</span>=out-of-scope
+              </div>
             </div>
           )}
         </div>

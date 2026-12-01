@@ -1,5 +1,5 @@
 import { detectApplyStrategy } from '../automation/ats-detector.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import {
   extractEmailFromText,
   isEuropeanOrRemoteLocation,
@@ -14,7 +14,8 @@ import {
 export const arbeitnowScanner: JobScanner = {
   id: 'arbeitnow',
   name: 'Arbeitnow (EU & Remote)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (!ctx.internationalEnabled || ctx.searchScope === 'domestic') {
       return [];
     }
@@ -50,27 +51,35 @@ export const arbeitnowScanner: JobScanner = {
           const slug = item.slug;
           if (!slug || seen.has(slug)) continue;
           seen.add(slug);
+          if (d) d.fetchedRaw++;
 
           const title = (item.title || '').trim();
           const description = stripHtml(item.description || '');
-          if (isNoiseOrOffTargetPosting(title, description)) continue;
+          const enQueries = ctx.enQueries && ctx.enQueries.length > 0 ? ctx.enQueries : ctx.queries;
+          if (isNoiseOrOffTargetPosting(title, description, ctx.excludedKeywords, enQueries)) {
+            if (d) d.droppedNoise++;
+            continue;
+          }
           const location = (item.location || '').trim();
           const tags = [...(item.tags || []), ...(item.job_types || [])];
           const isIntern = isInternshipPosting(title, description, tags);
 
-          if (ctx.internshipOnly && !isIntern) continue;
-          if (ctx.internshipOnly && isSeniorExclusion(title)) continue;
+          if (ctx.internshipOnly && (!isIntern || isSeniorExclusion(title))) {
+            if (d) d.droppedNonIntern++;
+            continue;
+          }
 
           if (
             location &&
             !item.remote &&
             !isEuropeanOrRemoteLocation(location, ctx.targetCountries)
           ) {
+            if (d) d.droppedLocation++;
             continue;
           }
 
-          const enQueries = ctx.enQueries && ctx.enQueries.length > 0 ? ctx.enQueries : ctx.queries;
           if (!matchesAnyQuery(`${title} ${tags.join(' ')} ${description.slice(0, 600)}`, enQueries, ctx.internshipOnly)) {
+            if (d) d.droppedQuery++;
             continue;
           }
 

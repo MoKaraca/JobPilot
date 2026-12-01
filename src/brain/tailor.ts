@@ -84,14 +84,15 @@ export async function evaluateJobFit(job: JobRecord): Promise<JobEvaluation> {
     : '';
   const memories = await searchRelevantMemories(`${job.title} ${job.description}`, 12);
   const erasmusContext =
-    job.isInternational || job.isInternship
+    (job.isInternational || job.isInternship) &&
+    (profile.erasmusEligible || profile.university || profile.nationality)
       ? `
-Also evaluate Erasmus+ Traineeship (Staj) feasibility:
-- Candidate Nationality: ${profile.nationality || 'Turkish'}
-- University: ${profile.university || 'Not set'} (${profile.studyLevel || 'Student'})
+Also evaluate international / student traineeship feasibility:
+- Candidate Nationality: ${profile.nationality || 'Not specified'}
+- University: ${profile.university || 'Not specified'} (${profile.studyLevel || 'Not specified'})
 - Erasmus+ Grant Eligible: ${profile.erasmusEligible ? 'Yes' : 'No'}
-- Languages: ${profile.languages || 'Not set'}
-Set "erasmusFit" to "high" (English-speaking or matching candidate languages, student/intern role, feasible for Erasmus+ traineeship), "medium" (some ambiguity on language/visa/duration), or "low" (strictly requires local C1/C2 language not listed or senior/non-student role), and explain briefly in "erasmusNote".`
+- Languages: ${profile.languages || 'Not specified'}
+Set "erasmusFit" to "high" (matching candidate languages, student/intern role, feasible for mobility/traineeship), "medium" (some ambiguity on language/visa/duration), or "low" (strictly requires local C1/C2 language not listed or senior/non-student role), and explain briefly in "erasmusNote".`
       : `Set "erasmusFit" to "" and "erasmusNote" to "".`;
 
   const evalResult = await generateJson<{
@@ -358,15 +359,17 @@ export async function tailorApplicationForJob(job: JobRecord): Promise<{
     targetLanguage: language,
   });
 
+  const universityLabel = profile.university
+    ? ` at ${profile.university}${profile.studyLevel ? ` (${profile.studyLevel})` : ''}`
+    : '';
   const erasmusPromptNote =
     job.isInternational && profile.erasmusEligible
       ? `\nERASMUS+ TRAINEESHIP CONTEXT (include naturally in 1-2 sentences ONLY using verified details):
-- University: ${profile.university || 'Yıldız Technical University'} (${profile.studyLevel || ''})
-- Grant & Mobility: ${profile.erasmusGrantInfo}
-- Preferred Duration: ${profile.internshipDuration || '3-6 months'} | Available Start: ${profile.availableStartDate || 'Flexible'}`
-      : !job.isInternational && job.isInternship
-        ? `\nMANDATORY INTERNSHIP (ZORUNLU STAJ) CONTEXT:
-- Mention naturally that this qualifies as your university-insured mandatory engineering internship (zorunlu staj) at ${profile.university || 'Yıldız Technical University'}.`
+- University: ${profile.university || 'Candidate university'}${profile.studyLevel ? ` (${profile.studyLevel})` : ''}
+${profile.erasmusGrantInfo ? `- Grant & Mobility: ${profile.erasmusGrantInfo}\n` : ''}- Preferred Duration: ${profile.internshipDuration || 'Flexible'} | Available Start: ${profile.availableStartDate || 'Flexible'}`
+      : !job.isInternational && job.isInternship && profile.university
+        ? `\nINTERNSHIP / ACADEMIC CONTEXT:
+- Mention naturally your current studies${universityLabel} and internship availability${profile.dealbreakers.some((d) => /zorunlu|mandatory/i.test(d)) ? ' (including university-insured mandatory internship / zorunlu staj eligibility)' : ''}.`
         : '';
 
   const coverLetter = await generateText({
@@ -374,10 +377,10 @@ export async function tailorApplicationForJob(job: JobRecord): Promise<{
     systemInstruction,
     prompt: `Write a tailored, grounded, human motivation / cover letter (160-230 words) for the position below.
 STRICT STYLE & INTEGRITY RULES:
-- Language: ${language === 'tr' ? 'Turkish (natural engineering Turkish)' : 'English'}.
-- Sound directly like the candidate: mechanism-first, concrete, zero fluff, zero clichés ("I am thrilled", "esteemed company", "heyecanla başvuruyorum").
-- Reference ONLY verified hands-on work from the profile/memories that genuinely connects to this role (e.g., ROS 2/C++ autonomous flight & telemetry on RPi5+PX4, Linux/ARM64 debugging, TrueNAS ZFS/Docker/Tailscale infrastructure, YTU INONEST coordination, or Cisco/RaConf security foundations).
-- NEVER mention or claim any project listed under STRICT HOLD-VAULT EXCLUSIONS.${erasmusPromptNote}
+- Language: ${language === 'tr' ? 'Turkish (natural, idiomatic professional Turkish)' : 'English'}.
+- Sound directly like the candidate: concrete, specific, zero fluff, zero clichés ("I am thrilled", "esteemed company", "heyecanla başvuruyorum"), and no robotic contrast formulas ("not just X, it's Y").
+- Reference ONLY verified experience, projects, education, and skills from the candidate's profile and memories that genuinely connect to this role. Do NOT invent qualifications or metrics.
+- NEVER mention or claim any item listed under STRICT HOLD-VAULT EXCLUSIONS.${erasmusPromptNote}
 
 Job Title: ${job.title}
 Company: ${job.company}

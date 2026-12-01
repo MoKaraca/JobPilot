@@ -13,6 +13,7 @@ import { evaluateJobsBatch } from '../src/brain/tailor.js';
 import { config } from '../src/config.js';
 import {
   addMemory,
+  ENGINEERING_EXCLUDED_KEYWORDS_PRESET,
   findJobByCompanyAndTitle,
   getDb,
   getProfile,
@@ -89,14 +90,21 @@ describe('Architecture v2.5 Upgrades — SHA-256 IDs, Bilingual Planner, Brain P
     expect(matchesAnyQuery('Bulut Altyapı Stajyeri', ['Cloud Intern'], true)).toBe(true);
   });
 
-  it('blocks non-engineering noise (Özel Güvenlik, People Ops, Sales, HR) before AI scoring', () => {
+  it('blocks universal guard spam unconditionally and applies configurable excludedKeywords', () => {
     expect(isNoiseOrOffTargetPosting('Özel Güvenlik Görevlisi (Silahlı)')).toBe(true);
     expect(isNoiseOrOffTargetPosting('Güvenlik Personeli', '5188 sayılı kanun kapsamında ÖGG kimlik kartı')).toBe(true);
-    expect(isNoiseOrOffTargetPosting('People Ops Intern')).toBe(true);
-    expect(isNoiseOrOffTargetPosting('Talent Acquisition Intern')).toBe(true);
+    expect(
+      isNoiseOrOffTargetPosting('Talent Acquisition Intern', '', ENGINEERING_EXCLUDED_KEYWORDS_PRESET)
+    ).toBe(true);
+    expect(
+      isNoiseOrOffTargetPosting('Uzun Dönem İnsan Kaynakları Stajyeri', '', ENGINEERING_EXCLUDED_KEYWORDS_PRESET)
+    ).toBe(true);
 
-    expect(isNoiseOrOffTargetPosting('Siber Güvenlik Stajyeri')).toBe(false);
-    expect(isNoiseOrOffTargetPosting('Security Operations (SOC) Intern')).toBe(false);
+    // Non-tech career paths work cleanly when excludedKeywords is empty
+    expect(isNoiseOrOffTargetPosting('Talent Acquisition Intern', '', [])).toBe(false);
+    expect(isNoiseOrOffTargetPosting('Marketing Intern', '', [])).toBe(false);
+    expect(isNoiseOrOffTargetPosting('Siber Güvenlik Stajyeri', '', ENGINEERING_EXCLUDED_KEYWORDS_PRESET)).toBe(false);
+    expect(isNoiseOrOffTargetPosting('Security Operations (SOC) Intern', '', ENGINEERING_EXCLUDED_KEYWORDS_PRESET)).toBe(false);
   });
 
   it('parses Vizyoner Genç defense internship cards cleanly', () => {
@@ -121,7 +129,7 @@ describe('Architecture v2.5 Upgrades — SHA-256 IDs, Bilingual Planner, Brain P
     expect(cards[0].id).not.toBe(cards[1].id);
   });
 
-  it('hard-blocks privacy: strictly-private Brain notes, enforces Hold-Vault exclusions, and purges Plex/SIEM claims', async () => {
+  it('hard-blocks privacy: strictly-private Brain notes, enforces Hold-Vault exclusions, and syncs generic vault notes', async () => {
     const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-test-'));
     fs.writeFileSync(
       path.join(tmpBrain, '01-Identity-Timeline-and-Private-Context.md'),
@@ -133,7 +141,11 @@ describe('Architecture v2.5 Upgrades — SHA-256 IDs, Bilingual Planner, Brain P
     );
     fs.writeFileSync(
       path.join(tmpBrain, '07-Projects-Hold-Vault-In-Progress.md'),
-      '---\nprivacy: internal\n---\n# Hold Vault\n## 1. Hybrid SIEM System\n- **Stage:** Scrapped for fresh rebuild.\n## 2. Custom TrueNAS Home Server\n- **Stage:** Tuning in progress.'
+      '---\nprivacy: internal\n---\n# Hold Vault\n## 1. Prototype Analytics Engine\n- **Stage:** Scrapped for fresh rebuild.\n## 2. Draft Storage Provisioner\n- **Stage:** Design spec only.'
+    );
+    fs.writeFileSync(
+      path.join(tmpBrain, '06-Shipped-Project.md'),
+      '---\nprivacy: internal\ntype: project\npublishable: true\ntags: [linux, telemetry]\n---\n# Distributed Telemetry Collector\nBuilt a C++ and Python telemetry pipeline for autonomous sensors.'
     );
 
     expect(isStrictlyPrivateNote('01-Identity-Timeline-and-Private-Context.md')).toBe(true);
@@ -145,26 +157,15 @@ describe('Architecture v2.5 Upgrades — SHA-256 IDs, Bilingual Planner, Brain P
     );
 
     const db = initDatabase(':memory:');
-    // Seed stale unverified memories that must be cleaned
+    // Stale obsidian_brain memory not present in vault must be pruned on sync
     addMemory(
       {
         category: 'project',
-        title: 'Self-Hosted NAS',
-        content: 'Self-hosted Immich, Plex, and Syncthing on TrueNAS.',
+        title: 'Removed Legacy Note',
+        content: 'Old removed note from previous vault sync.',
         tags: [],
         embedding: null,
-        source: 'cv_import',
-      },
-      db
-    );
-    addMemory(
-      {
-        category: 'project',
-        title: 'Hybrid SIEM',
-        content: 'Building a physical testbed of Raspberry Pi endpoints and 10G switch.',
-        tags: [],
-        embedding: null,
-        source: 'cv_import',
+        source: 'obsidian_brain',
       },
       db
     );
@@ -180,12 +181,14 @@ describe('Architecture v2.5 Upgrades — SHA-256 IDs, Bilingual Planner, Brain P
       '01-Identity-Timeline-and-Private-Context.md',
       '09-Job-Twin-Active-Pipeline-Log.md',
     ]);
-    expect(status.syncedNotes).toEqual(['07-Projects-Hold-Vault-In-Progress.md']);
+    expect(status.syncedNotes).toEqual([
+      '06-Shipped-Project.md',
+      '07-Projects-Hold-Vault-In-Progress.md',
+    ]);
 
     const mems = listMemories(db);
-    expect(mems.some((m) => m.content.includes('Plex'))).toBe(false);
-    expect(mems.some((m) => m.content.includes('10G switch'))).toBe(false);
-    expect(mems.some((m) => m.title.includes('Zarqa-Team'))).toBe(true);
+    expect(mems.some((m) => m.title === 'Removed Legacy Note')).toBe(false);
+    expect(mems.some((m) => m.title.includes('Distributed Telemetry Collector'))).toBe(true);
 
     const profile = getProfile(db);
     const sysPrompt = buildEmployerOutputSystemPrompt({
@@ -195,7 +198,7 @@ describe('Architecture v2.5 Upgrades — SHA-256 IDs, Bilingual Planner, Brain P
       targetLanguage: 'tr',
     });
     expect(sysPrompt).toContain('STRICT HOLD-VAULT EXCLUSIONS');
-    expect(sysPrompt).toContain('Hybrid SIEM System');
+    expect(sysPrompt).toContain('Prototype Analytics Engine');
 
     fs.rmSync(tmpBrain, { recursive: true, force: true });
   });
@@ -515,13 +518,27 @@ describe('Architecture v2.5 Upgrades — SHA-256 IDs, Bilingual Planner, Brain P
     expect(matchesAnyQuery('Uzun Dönem Yazılım Stajyeri', queries, true)).toBe(true);
     expect(matchesAnyQuery('System and Service Monitoring Intern', queries, true)).toBe(true);
 
-    expect(isNoiseOrOffTargetPosting('Uzun Dönem İnsan Kaynakları Stajyeri')).toBe(true);
-    expect(isNoiseOrOffTargetPosting('Uzun Donem Insan Kaynaklari Stajyeri')).toBe(true);
-    expect(isNoiseOrOffTargetPosting('Uzun Dönem Stajyer (Finans)')).toBe(true);
-    expect(isNoiseOrOffTargetPosting('Product Manager Intern (2027) - London, UK')).toBe(true);
-    expect(isNoiseOrOffTargetPosting('People Team Intern, HR Transformation')).toBe(true);
+    expect(
+      isNoiseOrOffTargetPosting(
+        'Uzun Dönem İnsan Kaynakları Stajyeri',
+        '',
+        ENGINEERING_EXCLUDED_KEYWORDS_PRESET
+      )
+    ).toBe(true);
+    expect(
+      isNoiseOrOffTargetPosting(
+        'Uzun Donem Insan Kaynaklari Stajyeri',
+        '',
+        ENGINEERING_EXCLUDED_KEYWORDS_PRESET
+      )
+    ).toBe(true);
+    expect(
+      isNoiseOrOffTargetPosting('Accounting Intern', '', ENGINEERING_EXCLUDED_KEYWORDS_PRESET)
+    ).toBe(true);
     expect(isNoiseOrOffTargetPosting('Bayan Stajyer Bilgisayar Şirketine')).toBe(true);
-    expect(isNoiseOrOffTargetPosting('Siber Güvenlik Stajyeri')).toBe(false);
+    expect(
+      isNoiseOrOffTargetPosting('Siber Güvenlik Stajyeri', '', ENGINEERING_EXCLUDED_KEYWORDS_PRESET)
+    ).toBe(false);
 
     expect(isTurkeyLocation('Gebze, tr')).toBe(true);
     expect(isEuropeanOrRemoteLocation('Braga, pt')).toBe(true);

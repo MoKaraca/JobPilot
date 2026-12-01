@@ -636,13 +636,69 @@ export default function SettingsPage({
                     .filter(Boolean),
                 })
               }
-              placeholder="Siber Güvenlik Stajyeri, Aday Mühendis, Cybersecurity Intern"
+              placeholder="Software Engineering Intern, Yazılım Stajyeri, Aday Mühendis, Marketing Intern"
               className="w-full jp-input px-3 py-1.5 text-xs"
             />
           </div>
 
           <div>
-            <label className="block jp-label mb-1">Custom Career / ATS URLs</label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block jp-label">
+                Excluded Title Keywords (comma-separated, optional)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettings({
+                      ...settings,
+                      excludedKeywords: [
+                        'sales representative',
+                        'satış uzman',
+                        'pazarlama uzman',
+                        'muhasebe',
+                        'accounting',
+                        'recruiter',
+                        'talent acquisition',
+                        'insan kaynakları',
+                        'avukat',
+                        'müşteri temsilcisi',
+                      ],
+                    })
+                  }
+                  className="jp-btn-secondary px-2 py-0.5 text-[10px]"
+                >
+                  Engineering Preset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettings({ ...settings, excludedKeywords: [] })}
+                  className="jp-btn-secondary px-2 py-0.5 text-[10px]"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            <input
+              value={(settings.excludedKeywords || []).join(', ')}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  excludedKeywords: e.target.value
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                })
+              }
+              placeholder="Leave empty for any career field, or add unwanted keywords..."
+              className="w-full jp-input px-3 py-1.5 text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="block jp-label mb-1">
+              Custom Career / University Career-Center / Technopark URLs
+            </label>
             <input
               value={settings.customCareerUrls.join(', ')}
               onChange={(e) =>
@@ -654,7 +710,24 @@ export default function SettingsPage({
                     .filter(Boolean),
                 })
               }
-              placeholder="https://boards.greenhouse.io/company"
+              placeholder="https://boards.greenhouse.io/company, https://example-university.edu/careers"
+              className="w-full jp-input px-3 py-1.5 text-xs font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block jp-label mb-1">
+              Obsidian Brain / Markdown Vault Path (optional)
+            </label>
+            <input
+              value={settings.obsidianBrainDir || ''}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  obsidianBrainDir: e.target.value,
+                })
+              }
+              placeholder="Leave blank if unused, or e.g. /obsidian-brain or C:/Users/you/Brain"
               className="w-full jp-input px-3 py-1.5 text-xs font-mono"
             />
           </div>

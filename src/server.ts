@@ -10,6 +10,11 @@ import { detectApplyStrategy } from './automation/ats-detector.js';
 import { importBrowserCookies } from './automation/browser.js';
 import { fillWebsiteForm } from './automation/universal-filler.js';
 import { getActiveAiInfo, isAiConfigured, testAiConnection } from './brain/ai.js';
+import {
+  generateAssistantDocument,
+  getAssistantContextPreview,
+  saveAndOptionallyAttachDocument,
+} from './brain/assistant.js';
 import { handleUserChat, ingestResumeOrBio } from './brain/interviewer.js';
 import { reembedAllMemories, saveMemoryWithEmbedding } from './brain/memory.js';
 import { getObsidianSyncStatus, syncObsidianBrain } from './brain/obsidian-sync.js';
@@ -17,8 +22,10 @@ import { tailorApplicationForJob } from './brain/tailor.js';
 import { config } from './config.js';
 import {
   addVoiceSample,
+  AssistantDocType,
   AutomationSettings,
   deleteAlignedCompany,
+  deleteAssistantDocument,
   deleteCvFile,
   deleteMemory,
   deleteVoiceSample,
@@ -31,6 +38,7 @@ import {
   listAlignedCompaniesGrouped,
   listApplications,
   listApplicationsForJob,
+  listAssistantDocuments,
   listChatMessages,
   listCvFiles,
   listJobs,
@@ -43,6 +51,7 @@ import {
   pruneExpiredJobs,
   saveCvSlotFile,
   setDefaultCvFile,
+  updateAssistantDocument,
   updateAutomationSettings,
   updateJob,
   updateProfile,
@@ -283,6 +292,115 @@ app.post('/api/brain/sync', requireAuth, async (_req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
+});
+
+// Career-Writing Assistant Studio + Chat & Interview
+app.post('/api/assistant/context', requireAuth, async (req, res) => {
+  try {
+    const { jobId, customJobText, queryText } = req.body as {
+      jobId?: number | null;
+      customJobText?: string;
+      queryText?: string;
+    };
+    const preview = await getAssistantContextPreview({
+      jobId: jobId ? Number(jobId) : null,
+      customJobText,
+      queryText,
+    });
+    res.json(preview);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/assistant/generate', requireAuth, async (req, res) => {
+  try {
+    const body = req.body as {
+      docType?: AssistantDocType;
+      jobId?: number | null;
+      customCompany?: string;
+      customRole?: string;
+      customJobDescription?: string;
+      applicationQuestions?: string;
+      extraInstructions?: string;
+      language?: 'auto' | 'en' | 'tr';
+      previousDraft?: string;
+      refinementFeedback?: string;
+    };
+    const result = await generateAssistantDocument({
+      docType: body.docType || 'cover_letter',
+      jobId: body.jobId ? Number(body.jobId) : null,
+      customCompany: body.customCompany,
+      customRole: body.customRole,
+      customJobDescription: body.customJobDescription,
+      applicationQuestions: body.applicationQuestions,
+      extraInstructions: body.extraInstructions,
+      language: body.language || 'auto',
+      previousDraft: body.previousDraft,
+      refinementFeedback: body.refinementFeedback,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.get('/api/assistant/documents', requireAuth, (req, res) => {
+  const jobIdParam = req.query.jobId;
+  const jobId =
+    typeof jobIdParam === 'string' && jobIdParam.trim() !== '' ? Number(jobIdParam) : undefined;
+  res.json({ documents: listAssistantDocuments(Number.isFinite(jobId) ? jobId : undefined) });
+});
+
+app.post('/api/assistant/documents', requireAuth, async (req, res) => {
+  try {
+    const body = req.body as {
+      jobId?: number | null;
+      docType?: AssistantDocType;
+      title?: string;
+      company?: string;
+      roleTitle?: string;
+      language?: 'tr' | 'en';
+      content?: string;
+      promptContext?: string;
+      attachToJob?: boolean;
+    };
+    if (!body.content?.trim()) {
+      res.status(400).json({ error: 'Document content is required.' });
+      return;
+    }
+    const saved = await saveAndOptionallyAttachDocument({
+      jobId: body.jobId ? Number(body.jobId) : null,
+      docType: body.docType || 'cover_letter',
+      title: (body.title || 'Saved Application Document').trim(),
+      company: body.company || '',
+      roleTitle: body.roleTitle || '',
+      language: body.language === 'tr' ? 'tr' : 'en',
+      content: body.content.trim(),
+      promptContext: body.promptContext || '',
+      attachToJob: Boolean(body.attachToJob),
+    });
+    res.json({
+      ...saved,
+      documents: listAssistantDocuments(),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.put('/api/assistant/documents/:id', requireAuth, (req, res) => {
+  const updated = updateAssistantDocument(Number(req.params.id), req.body);
+  if (!updated) {
+    res.status(404).json({ error: 'Document not found.' });
+    return;
+  }
+  res.json({ document: updated, documents: listAssistantDocuments() });
+});
+
+app.delete('/api/assistant/documents/:id', requireAuth, (req, res) => {
+  deleteAssistantDocument(Number(req.params.id));
+  res.json({ ok: true, documents: listAssistantDocuments() });
 });
 
 // Chat & Interview
@@ -677,6 +795,9 @@ app.put('/api/settings', requireAuth, (req, res) => {
   }
 
   const settings = updateAutomationSettings(patch);
+  if (patch.obsidianBrainDir !== undefined) {
+    syncObsidianBrain({ force: true, embedMemories: false }).catch(() => {});
+  }
   refreshScheduler();
   res.json({ settings: sanitizeSettingsForClient(settings) });
 });
@@ -707,8 +828,8 @@ app.post('/api/settings/test-email', requireAuth, async (_req, res) => {
   try {
     await sendAlert({
       type: 'info',
-      title: 'Test Email from Personal AI Job Bot',
-      message: 'Your SMTP email configuration on TrueNAS is working properly!',
+      title: 'Test Email from JobPilot',
+      message: 'Your SMTP email configuration is working properly!',
       sendEmail: true,
     });
     res.json({ ok: true });
@@ -803,5 +924,5 @@ if (fs.existsSync(webDistDir)) {
 }
 
 app.listen(config.port, '0.0.0.0', () => {
-  console.log(`Personal AI Job Bot running on http://0.0.0.0:${config.port}`);
+  console.log(`JobPilot running on http://0.0.0.0:${config.port}`);
 });

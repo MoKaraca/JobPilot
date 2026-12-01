@@ -1,15 +1,20 @@
 import https from 'https';
 import { openScraperPage } from '../automation/browser.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import {
   canonicalExternalId,
   isInternshipPosting,
   isNoiseOrOffTargetPosting,
   matchesAnyQuery,
+  normalizeTrLower,
   stripHtml,
 } from './utils.js';
 
-function postJsonInsecure(urlStr: string, body: Record<string, unknown>, timeoutMs = 12000): Promise<string> {
+function postJsonInsecure(
+  urlStr: string,
+  body: Record<string, unknown>,
+  timeoutMs = 12000
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
     const payload = JSON.stringify(body);
@@ -24,7 +29,8 @@ function postJsonInsecure(urlStr: string, body: Record<string, unknown>, timeout
           'Content-Type': 'application/json',
           Accept: 'application/json',
           'Content-Length': Buffer.byteLength(payload),
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36',
         },
         timeout: timeoutMs,
       },
@@ -58,7 +64,6 @@ export function parseVizyonerGencHtml(html: string): Array<{
   const out: Array<{ id: string; title: string; company: string; location: string; url: string }> = [];
   const seen = new Set<string>();
 
-  // Match both legacy /ilan/... and new savunmakariyer.com/ilanlar?selectedJob=...
   const anchorRx =
     /<a[^>]*href="([^"]*(?:\/ilan\/[^"#?]+|selectedJob=[a-f0-9]{12,})[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRx)) {
@@ -79,12 +84,21 @@ export function parseVizyonerGencHtml(html: string): Array<{
     if (/^(detay|başvur|incele|tümü|ilanlar)$/i.test(title)) continue;
 
     const company =
-      lines.find((l, i) => i > 0 && /aselsan|havelsan|tusaş|roketsan|stm|tei|baykar|tübitak|aspilsan|fnss|ulak|biyoteksan|savunma|havacılık/i.test(l)) ||
+      lines.find(
+        (l, i) =>
+          i > 0 &&
+          /aselsan|havelsan|tusaş|roketsan|stm|tei|baykar|tübitak|aspilsan|fnss|ulak|biyoteksan|savunma|havacılık/i.test(
+            normalizeTrLower(l)
+          )
+      ) ||
       lines[1] ||
       'Savunma Kariyer (SSB)';
     const location =
-      lines.find((l) => /ankara|istanbul|i̇stanbul|eskişehir|kocaeli|izmir|kayseri|türkiye/i.test(l)) ||
-      'Türkiye';
+      lines.find((l) =>
+        /ankara|istanbul|eskişehir|eskisehir|kocaeli|izmir|kayseri|sivas|türkiye/i.test(
+          normalizeTrLower(l)
+        )
+      ) || 'Türkiye';
 
     const selMatch = url.match(/selectedJob=([a-f0-9]+)/i);
     out.push({
@@ -94,7 +108,7 @@ export function parseVizyonerGencHtml(html: string): Array<{
       location: location.slice(0, 80),
       url,
     });
-    if (out.length >= 30) break;
+    if (out.length >= 35) break;
   }
 
   return out;
@@ -130,7 +144,24 @@ export function parseSavunmaKariyerApiPayload(
     const title = String(item.jobTitle || item.title || item.positionName || item.name || '').trim();
     if (!id || !title) continue;
 
-    const rawDesc = stripHtml(String(item.jobDescription || item.description || '')).slice(0, 4500);
+    const rawDescParts = [
+      stripHtml(String(item.jobDescription || item.description || '')),
+      stripHtml(String(item.requirements || item.qualifications || '')),
+    ];
+    if (Array.isArray(item.departments)) {
+      rawDescParts.push(
+        item.departments
+          .map((dep) =>
+            typeof dep === 'string'
+              ? dep
+              : String((dep as Record<string, unknown>)?.name || '')
+          )
+          .filter(Boolean)
+          .join(', ')
+      );
+    }
+    const rawDesc = rawDescParts.filter(Boolean).join('\n').slice(0, 4500);
+
     const company = String(
       (item.company as Record<string, unknown>)?.name ||
         item.companyName ||
@@ -145,7 +176,7 @@ export function parseSavunmaKariyerApiPayload(
     ).trim();
     const empType = String(item.jobType || item.employmentType || item.type || '');
     const fullTitle =
-      empType && /staj|aday|intern/i.test(empType) && !/staj|aday|intern/i.test(title)
+      empType && /staj|aday|intern|part/i.test(empType) && !/staj|aday|intern/i.test(title)
         ? `${title} (${empType})`
         : title;
     const redirectUrl = String(item.redirectUrl || '').trim();
@@ -169,14 +200,15 @@ export function parseSavunmaKariyerApiPayload(
 export const vizyonerGencScanner: JobScanner = {
   id: 'vizyoner_genc',
   name: 'Savunma Kariyer / Vizyoner Genç (ASELSAN / HAVELSAN / TUSAŞ / STM)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (ctx.searchScope === 'international') return [];
 
     let parsedCards: SavunmaKariyerParsedCard[] = [];
 
-    // 1. Fast zero-browser POST against savunmakariyer.com public JSON API (1-indexed pagination!)
+    // 1. Fast zero-browser POST against savunmakariyer.com public JSON API (1-indexed pagination)
     try {
-      for (let page = 1; page <= 3; page++) {
+      for (let page = 1; page <= 4; page++) {
         const rawJson = await postJsonInsecure(
           'https://savunmakariyer.com/api/career-core/public/jobs',
           { page, size: 50 },
@@ -223,10 +255,11 @@ export const vizyonerGencScanner: JobScanner = {
               if (!title || title.length < 4) continue;
               const company = (lines[1] || 'Savunma Kariyer (SSB)').slice(0, 90);
               const location =
-                lines.find((l) => /ankara|istanbul|i̇stanbul|eskişehir|kocaeli|izmir|kayseri/i.test(l)) ||
-                'Türkiye';
+                lines.find((l) =>
+                  /ankara|istanbul|i̇stanbul|eskişehir|kocaeli|izmir|kayseri|sivas/i.test(l)
+                ) || 'Türkiye';
               items.push({ id: `savunma-${m[1]}`, title, company, location, url: href });
-              if (items.length >= 35) break;
+              if (items.length >= 40) break;
             }
             return items;
           });
@@ -239,25 +272,40 @@ export const vizyonerGencScanner: JobScanner = {
       }
     }
 
-    const queries = ctx.trQueries && ctx.trQueries.length > 0 ? ctx.trQueries : ctx.queries;
+    const queries = Array.from(new Set([...(ctx.trQueries || []), ...ctx.queries]));
     const results: DiscoveredJob[] = [];
+    const seenIds = new Set<string>();
 
     for (const c of parsedCards) {
+      if (seenIds.has(c.id)) {
+        if (d) d.droppedDuplicate++;
+        continue;
+      }
+      seenIds.add(c.id);
+      if (d) d.fetchedRaw++;
+
       const desc = c.description || '';
-      if (isNoiseOrOffTargetPosting(c.title, desc)) continue;
+      if (isNoiseOrOffTargetPosting(c.title, desc, ctx.excludedKeywords, queries)) {
+        if (d) d.droppedNoise++;
+        continue;
+      }
+
+      const normTitle = normalizeTrLower(c.title);
       const isIntern =
         isInternshipPosting(c.title, desc) ||
         /\b(kök|aday\s*mühendis|yetenek|kampüs|staj|öğrenci|işletmede\s+mesleki|7\+1|3\+1)\b/i.test(
-          c.title
+          normTitle
         );
-      if (ctx.internshipOnly && !isIntern) continue;
+      if (ctx.internshipOnly && !isIntern) {
+        if (d) d.droppedNonIntern++;
+        continue;
+      }
+
       if (
         queries.length > 0 &&
-        !matchesAnyQuery(`${c.title} ${c.company} ${desc}`, queries, ctx.internshipOnly) &&
-        !/\b(siber|güvenlik|yazılım|bilgisayar|ağ|sistem|elektronik|aday\s*mühendis)\b/i.test(
-          c.title
-        )
+        !matchesAnyQuery(`${c.title} ${c.company} ${desc}`, queries, ctx.internshipOnly)
       ) {
+        if (d) d.droppedQuery++;
         continue;
       }
 

@@ -37,6 +37,7 @@ interface JobsPageProps {
   onScanNow: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNavigateBrain: () => void;
+  onOpenInAssistant?: (jobId: number) => void;
 }
 
 type BucketView = 'new24h' | 'main' | 'attention' | 'applied';
@@ -56,6 +57,7 @@ export default function JobsPage({
   onScanNow,
   onRefresh,
   onNavigateBrain,
+  onOpenInAssistant,
 }: JobsPageProps) {
   const [bucket, setBucket] = useState<BucketView>('new24h');
   const [filter, setFilter] = useState<RegionFilter>('all');
@@ -580,7 +582,18 @@ export default function JobsPage({
                 </div>
 
                 {/* Actions */}
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {onOpenInAssistant && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenInAssistant(selectedJob.id)}
+                      className="jp-btn-secondary py-2 px-2 text-xs flex items-center justify-center gap-1"
+                      title="Open job in Career Writing Studio (Motivation letters, emails, Q&A)"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      Studio
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={Boolean(busyAction)}

@@ -52,6 +52,7 @@ export default function App() {
   const [autoApplyReadyJobs, setAutoApplyReadyJobs] = useState<JobRecord[]>([]);
   const [appliedJobs, setAppliedJobs] = useState<JobRecord[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobRecord | null>(null);
+  const [assistantJobId, setAssistantJobId] = useState<number | null>(null);
 
   const [alignedEntries, setAlignedEntries] = useState<AlignedCompanyRecord[]>([]);
   const [alignedGrouped, setAlignedGrouped] = useState<GroupedAlignedCompany[]>([]);
@@ -303,6 +304,10 @@ export default function App() {
           onScanNow={handleRunScan}
           onRefresh={refreshJobsAndTelemetry}
           onNavigateBrain={() => setTab('brain')}
+          onOpenInAssistant={(jobId) => {
+            setAssistantJobId(jobId);
+            setTab('chat');
+          }}
         />
       )}
 
@@ -342,10 +347,13 @@ export default function App() {
           messages={messages}
           setMessages={setMessages}
           memories={memories}
+          jobs={jobs}
+          initialJobId={assistantJobId ?? selectedJob?.id ?? null}
           onMemoriesUpdated={async () => {
             const m = await apiFetch<{ memories: MemoryItem[] }>('/api/memories');
             setMemories(m.memories);
           }}
+          onJobUpdated={refreshJobsAndTelemetry}
         />
       )}
 

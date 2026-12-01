@@ -4,7 +4,7 @@ export const DEFAULT_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   Accept: 'application/json, text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-  'Accept-Language': 'en-US,en;q=0.9,tr;q=0.8',
+  'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
 };
 
 const TRACKING_PARAMS = new Set([
@@ -46,22 +46,68 @@ export function canonicalExternalId(rawUrlOrKey: string, prefix = ''): string {
   return prefix ? `${prefix}-${digest}` : digest;
 }
 
+export function normalizeTrLower(text: string): string {
+  return (text || '').toLowerCase().replace(/\u0307/g, '');
+}
+
+export function foldTrAscii(text: string): string {
+  return normalizeTrLower(text)
+    .replace(/ç/g, 'c')
+    .replace(/ğ/g, 'g')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ş/g, 's')
+    .replace(/ü/g, 'u');
+}
+
 const UNICODE_BOUNDARY_START = '(?:^|[^a-z0-9çğıöşüáéíóúäëïöüñß])';
 const UNICODE_BOUNDARY_END = '(?:$|[^a-z0-9çğıöşüáéíóúäëïöüñß])';
 
-const NOISE_TITLE_RX = new RegExp(
-  `${UNICODE_BOUNDARY_START}([oö]zel\\s*g[uü]venlik|g[uü]venlik\\s*g[oö]revlisi|g[uü]venlik\\s*personeli|silahl[ıi]|silahs[ıi]z|bek[çc]i|vardiya\\s*amiri|temizlik|kasiyer|ma[ğg]aza|[şs]of[oö]r|kurye|resepsiyon|[çc]a[ğg]r[ıi]\\s*merkezi|muhasebe|finans|[iı]nsan\\s*kaynaklar[ıi]?|hukuk|avukat|sosyal\\s*medya|grafik\\s*tasar[ıi]m|pazarlama|sat[ıi]n\\s*alma|[iı][şs]\\s*geli[şs]tirme|d[ıi][şs]\\s*ticaret|lojistik|tedarik\\s*zinciri|[iı]klimlendirme|so[ğg]utma|at[oö]lye[a-zçğıöşü]*|ki[şs]isel\\s*bak[ıi]m|mutfak\\s*aletleri|bayan\\s*stajyer|[iı]dari\\s*[iı][şs]ler|people\\s*ops|people\\s*operations|people\\s*team|talent\\s*acquisition|recruiter|human\\s*resources|hr\\s+intern|account\\s*executive|sales\\s*development|sales\\s*intern|marketing\\s*intern|business\\s*development\\s*intern|product\\s*manag[a-z]*\\s*intern|product\\s*management\\s*intern|content\\s*writer|legal\\s*intern|accounting\\s*intern|finance\\s*intern|office\\s*manager|customer\\s*success\\s*intern|foreign\\s*trade|supply\\s*chain\\s*intern|purchasing\\s*intern)${UNICODE_BOUNDARY_END}`,
+// Only universal physical-guard / blue-collar / discriminatory spam is blocked unconditionally;
+// career-domain exclusions are user-configurable via excludedKeywords in Settings.
+const UNIVERSAL_SPAM_TITLE_RX = new RegExp(
+  `${UNICODE_BOUNDARY_START}([oö]zel\\s*g[uü]venlik\\s*g[oö]revlisi|g[uü]venlik\\s*g[oö]revlisi|g[uü]venlik\\s*personeli|silahl[ıi]\\s*g[uü]venlik|silahs[ıi]z\\s*g[uü]venlik|bek[çc]i|temizlik\\s*personeli|[şs]of[oö]r|kurye|bayan\\s*stajyer|bayan\\s*eleman)${UNICODE_BOUNDARY_END}`,
   'i'
 );
 
-export function isNoiseOrOffTargetPosting(title: string, description = ''): boolean {
+export function isNoiseOrOffTargetPosting(
+  title: string,
+  description = '',
+  excludedKeywords: string[] = [],
+  activeQueries: string[] = []
+): boolean {
   if (!title) return true;
   const normTitle = normalizeTrLower(title);
-  if (NOISE_TITLE_RX.test(normTitle)) return true;
-  // Physical security guard certificate ("5188 sayılı kanun" / "ÖGG kimlik kartı") check in TR descriptions
-  if (description && /\b(5188\s*sayılı|ögg\s*kimlik|özel\s*güvenlik\s*kimlik\s*kartı)\b/i.test(normalizeTrLower(description.slice(0, 800)))) {
+  const foldedTitle = foldTrAscii(title);
+  const queryBlobFolded = foldTrAscii(activeQueries.join(' '));
+
+  if (UNIVERSAL_SPAM_TITLE_RX.test(normTitle)) {
     return true;
   }
+
+  // Armed / physical guard license ("5188 sayılı kanun" / "ÖGG kimlik kartı") false-positive on "güvenlik" searches
+  if (
+    description &&
+    /\b(5188\s*say[ıi]l[ıi]|[oö]gg\s*kimlik|[oö]zel\s*g[uü]venlik\s*kimlik\s*kart[ıi])\b/i.test(
+      normalizeTrLower(description.slice(0, 900))
+    )
+  ) {
+    return true;
+  }
+
+  if (excludedKeywords && excludedKeywords.length > 0) {
+    for (const rawKw of excludedKeywords) {
+      const kwNorm = normalizeTrLower(rawKw.trim());
+      const kwFolded = foldTrAscii(rawKw.trim());
+      if (!kwNorm || kwNorm.length < 2) continue;
+      // Never exclude a term that the user explicitly put in their active search queries
+      if (queryBlobFolded && queryBlobFolded.includes(kwFolded)) continue;
+      if (normTitle.includes(kwNorm) || foldedTitle.includes(kwFolded)) {
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
@@ -136,29 +182,71 @@ export function extractEmailFromText(text: string): string {
   if (valid.length === 0) return '';
 
   const recruiting = valid.find((e) =>
-    /^(careers|jobs|hr|talent|intern|internship|recruit|recruiting|people|apply|hiring|hello)@/i.test(
+    /^(careers|jobs|hr|talent|intern|internship|recruit|recruiting|people|apply|hiring|hello|staj|kariyer|ik)@/i.test(
       e
     )
   );
   return recruiting || valid[0];
 }
 
-function normalizeTrLower(text: string): string {
-  return text.toLowerCase().replace(/\u0307/g, '');
-}
-
 const INTERNSHIP_TITLE_RE = new RegExp(
-  `${UNICODE_BOUNDARY_START}(intern|internship|internships|trainee|traineeship|staj[a-zçğıöşü]*|werkstudent[a-zäöüß]*|working\\s*student|praktik[a-zäöüß]*|stagiaire|erasmus|apprentice(?:ship)?|co-?op|student\\s*assistant|graduate\\s*program|early\\s*career|summer\\s*student|smart\\s*start|beca|becario|becaria|pr[aá]cticas|afstudeerstage|abschlussarbeit|aday\\s*m[uü]hendis[a-zçğıöşü]*|ausbildung|i?[şs]letmede\\s+mesleki\\s+e[ğg]itim|mesleki\\s+e[ğg]itim|[37]\\+1\\s*model[a-zçğıöşü]*|uzun\\s+d[oö]nem)${UNICODE_BOUNDARY_END}`,
+  `${UNICODE_BOUNDARY_START}(` +
+    [
+      'intern',
+      'internship',
+      'internships',
+      'trainee',
+      'traineeship',
+      'staj[a-zçğıöşü]*',
+      'werkstudent[a-zäöüß]*',
+      'working\\s*student',
+      'praktik[a-zäöüß]*',
+      'stagiaire',
+      'erasmus',
+      'apprentice(?:ship)?',
+      'co-?op',
+      'student\\s*assistant',
+      'student\\s*worker',
+      'graduate\\s*trainee',
+      'management\\s*trainee',
+      'early\\s*career',
+      'summer\\s*student',
+      'smart\\s*start',
+      'young\\s*talent[a-z]*',
+      'talent\\s*program[a-z]*',
+      'gen[çc]\\s*yetenek[a-zçğıöşü]*',
+      'yetenek\\s*program[ıia-zçğıöşü]*',
+      'kamp[uü]s\\s*program[ıia-zçğıöşü]*',
+      'beca',
+      'becario',
+      'becaria',
+      'pr[aá]cticas',
+      'afstudeerstage',
+      'abschlussarbeit',
+      'aday\\s*m[uü]hendis[a-zçğıöşü]*',
+      'candidate\\s*engineer',
+      'ausbildung',
+      'i?[şs]letmede\\s+mesleki\\s+e[ğg]itim',
+      'mesleki\\s+e[ğg]itim',
+      '[37]\\+1\\s*model[a-zçğıöşü]*',
+      'uzun\\s+d[oö]nem[a-zçğıöşü]*',
+      'k[ıi]sa\\s+d[oö]nem[a-zçğıöşü]*',
+      'd[oö]nem\\s+i[çc]i\\s+staj[a-zçğıöşü]*',
+      'zorunlu\\s+staj[a-zçğıöşü]*',
+      'part[-\\s]*time\\s+(?:student|working|[oö][ğg]renci|aday|intern|engineer|developer|analyst|staj[a-zçğıöşü]*)',
+      'yar[ıi]\\s+zamanl[ıi]\\s+(?:[oö][ğg]renci|aday|m[uü]hendis|staj[a-zçğıöşü]*)',
+    ].join('|') +
+    `)${UNICODE_BOUNDARY_END}`,
   'i'
 );
 
 const INTERNSHIP_STANDALONE_TITLE_RE = new RegExp(
-  `${UNICODE_BOUNDARY_START}(stage|student|ime)${UNICODE_BOUNDARY_END}`,
+  `${UNICODE_BOUNDARY_START}(stage|student|[oö][ğg]renci|ime|7\\+1|3\\+1)${UNICODE_BOUNDARY_END}`,
   'i'
 );
 
 const SENIOR_OR_EXPERIENCED_TITLE_RE = new RegExp(
-  `${UNICODE_BOUNDARY_START}(senior|sr\\.?|staff|principal|director|vp|vice\\s*president|head\\s+of|lead|manager|architect|chief|cto|ciso|ceo|cfo|middle|mid-?level|specialist|uzman[a-zçğıöşü]*|k[ıi]demli|deneyimli|sorumlusu|m[uü]d[uü]r[a-zçğıöşü]*|y[oö]netici[a-zçğıöşü]*|mimar[a-zçğıöşü]*|lider[a-zçğıöşü]*)${UNICODE_BOUNDARY_END}`,
+  `${UNICODE_BOUNDARY_START}(senior|sr\\.?|staff|principal|director|vp|vice\\s*president|head\\s+of|lead|manager|architect|chief|cto|ciso|ceo|cfo|middle|mid-?level|specialist|uzman[a-zçğıöşü]*|k[ıi]demli|deneyimli|sorumlusu|m[uü]d[uü]r[a-zçğıöşü]*|y[oö]netici[a-zçğıöşü]*|mimar[a-zçğıöşü]*|lider[a-zçğıöşü]*|[şs]ef[i]?)${UNICODE_BOUNDARY_END}`,
   'i'
 );
 
@@ -170,29 +258,43 @@ export function isInternshipPosting(
   if (isSeniorExclusion(title)) return false;
 
   const normTitle = normalizeTrLower(title);
+  const foldedTitle = foldTrAscii(title);
   const titleAndTags = normalizeTrLower(`${title} ${tags.join(' ')}`);
+  const foldedTitleAndTags = foldTrAscii(`${title} ${tags.join(' ')}`);
+
   if (
     INTERNSHIP_TITLE_RE.test(titleAndTags) ||
-    INTERNSHIP_STANDALONE_TITLE_RE.test(normTitle)
+    INTERNSHIP_TITLE_RE.test(foldedTitleAndTags) ||
+    INTERNSHIP_STANDALONE_TITLE_RE.test(normTitle) ||
+    INTERNSHIP_STANDALONE_TITLE_RE.test(foldedTitle)
   ) {
     return true;
   }
 
-  const descHead = normalizeTrLower(description.slice(0, 700));
+  const descHead = normalizeTrLower(description.slice(0, 900));
+  const descFolded = foldTrAscii(description.slice(0, 900));
   if (/(?:^|[^0-9])([2-9]|[1-9]\d)\+?\s*(years?|yrs?|y[ıi]l)\b/i.test(descHead)) {
     return false;
   }
-  return /(?:^|[^a-z0-9çğıöşü])(erasmus\+?(\s+traineeship|\s+staj)?|internship\s+program|seeking\s+an?\s+intern|staj\s+program[ıi]|zorunlu\s+staj|uzun\s+d[oö]nem\s+staj|yaz\s+staj[ıi])(?:$|[^a-z0-9çğıöşü])/i.test(
-    descHead
-  );
+
+  const descInternRx =
+    /(?:^|[^a-z0-9çğıöşü])(erasmus\+?(\s+traineeship|\s+staj)?|internship\s+program|seeking\s+an?\s+intern|staj\s+program[ıi]|zorunlu\s+staj|uzun\s+d[oö]nem\s+staj|k[ıi]sa\s+d[oö]nem\s+staj|yaz\s+staj[ıi]|k[ıi][şs]\s+staj[ıi]|aday\s+m[uü]hendis\s+program[ıi]|haftada\s+(?:en\s+az\s+)?[234]\s+g[uü]n\s+devam\s+edebilecek|3\.\s*veya\s*4\.\s*s[ıi]n[ıi]f\s+[oö][ğg]renci)(?:$|[^a-z0-9çğıöşü])/i;
+
+  return descInternRx.test(descHead) || descInternRx.test(descFolded);
 }
 
 export function isSeniorExclusion(title: string): boolean {
   const lower = normalizeTrLower(title);
-  if (INTERNSHIP_TITLE_RE.test(lower) || INTERNSHIP_STANDALONE_TITLE_RE.test(lower)) {
+  const folded = foldTrAscii(title);
+  if (
+    INTERNSHIP_TITLE_RE.test(lower) ||
+    INTERNSHIP_TITLE_RE.test(folded) ||
+    INTERNSHIP_STANDALONE_TITLE_RE.test(lower) ||
+    INTERNSHIP_STANDALONE_TITLE_RE.test(folded)
+  ) {
     return false;
   }
-  return SENIOR_OR_EXPERIENCED_TITLE_RE.test(lower);
+  return SENIOR_OR_EXPERIENCED_TITLE_RE.test(lower) || SENIOR_OR_EXPERIENCED_TITLE_RE.test(folded);
 }
 
 const GENERIC_QUERY_MODIFIERS = new Set([
@@ -204,7 +306,11 @@ const GENERIC_QUERY_MODIFIERS = new Set([
   'staj',
   'stajyer',
   'stajyeri',
+  'staji',
+  'stajı',
   'zorunlu',
+  'gonullu',
+  'gönüllü',
   'mandatory',
   'erasmus',
   'junior',
@@ -212,15 +318,21 @@ const GENERIC_QUERY_MODIFIERS = new Set([
   'entry',
   'level',
   'and',
+  've',
+  'veya',
   'or',
   'the',
   'for',
   'with',
   'remote',
+  'uzaktan',
+  'hybrid',
+  'hibrit',
   'eu',
   'europe',
   'turkey',
   'türkiye',
+  'turkiye',
   'engineer',
   'engineering',
   'developer',
@@ -232,43 +344,203 @@ const GENERIC_QUERY_MODIFIERS = new Set([
   'muhendisligi',
   'specialist',
   'uzman',
+  'uzmanı',
+  'uzmani',
   'uzun',
+  'kısa',
+  'kisa',
+  'yaz',
+  'kış',
+  'kis',
   'dönem',
   'donem',
+  'dönemi',
+  'donemi',
   'dönemli',
   'donemli',
   'aday',
   'part',
   'time',
+  'yarı',
+  'yari',
+  'zamanlı',
+  'zamanli',
   'working',
   'student',
+  'öğrenci',
+  'ogrenci',
+  'öğrencisi',
+  'ogrencisi',
+  'genç',
+  'genc',
+  'young',
+  'yetenek',
+  'talent',
+  'kampüs',
+  'kampus',
+  'campus',
   'program',
   'programı',
   'programi',
+  'işletmede',
+  'isletmede',
+  'mesleki',
+  'eğitim',
+  'egitim',
+  'ime',
 ]);
 
+/**
+ * Returns true when a title is an internship / candidate-engineer / talent program
+ * ("Uzun Dönem Stajyer", "Aday Mühendis", "Zorunlu Stajyer", "Genç Yetenek Programı")
+ * without naming a specific department/domain in the title itself — used by Turkish scanners
+ * to fetch the detail page body before running domain query filters.
+ */
+export function hasGenericInternshipTitleOnly(title: string): boolean {
+  if (!isInternshipPosting(title)) return false;
+  const tokens = normalizeTrLower(title)
+    .split(/[^a-z0-9çğıöşü+#.]+/i)
+    .filter((t) => t.length >= 2);
+  const domainTokens = tokens.filter(
+    (t) => !GENERIC_QUERY_MODIFIERS.has(t) && !GENERIC_QUERY_MODIFIERS.has(foldTrAscii(t))
+  );
+  return domainTokens.length === 0;
+}
+
 const BILINGUAL_SYNONYM_GROUPS: string[][] = [
-  ['cybersecurity', 'cyber', 'security', 'infosec', 'soc', 'siem', 'pentest', 'blueteam', 'monitoring', 'izleme', 'siber', 'güvenlik', 'güvenliği', 'bilgi güvenliği', 'sızma'],
-  ['network', 'networking', 'ccna', 'telecom', 'routing', 'ağ', 'haberleşme', 'telekomünikasyon'],
-  ['devops', 'cloud', 'sre', 'platform', 'infrastructure', 'linux', 'kubernetes', 'docker', 'bulut', 'altyapı', 'sistem', 'it', 'bt', 'bilgi işlem', 'otomasyon', 'automation', 'server', 'sunucu'],
-  ['software', 'backend', 'fullstack', 'computer', 'embedded', 'yazılım', 'bilgisayar', 'gömülü', 'ai', 'yapay', 'data', 'veri'],
+  [
+    'cybersecurity',
+    'cyber',
+    'security',
+    'infosec',
+    'soc',
+    'siem',
+    'pentest',
+    'blueteam',
+    'monitoring',
+    'izleme',
+    'siber',
+    'güvenlik',
+    'guvenlik',
+    'güvenliği',
+    'guvenligi',
+    'bilgi güvenliği',
+    'bilgi guvenligi',
+    'sızma',
+    'sizma',
+  ],
+  [
+    'network',
+    'networking',
+    'ccna',
+    'telecom',
+    'routing',
+    'ağ',
+    'ag',
+    'haberleşme',
+    'haberlesme',
+    'telekomünikasyon',
+    'telekomunikasyon',
+  ],
+  [
+    'devops',
+    'cloud',
+    'sre',
+    'platform',
+    'infrastructure',
+    'linux',
+    'kubernetes',
+    'docker',
+    'bulut',
+    'altyapı',
+    'altyapi',
+    'sistem',
+    'it',
+    'bt',
+    'bilgi işlem',
+    'bilgi islem',
+    'bilgi teknolojileri',
+    'otomasyon',
+    'automation',
+    'server',
+    'sunucu',
+  ],
+  [
+    'software',
+    'backend',
+    'frontend',
+    'fullstack',
+    'web',
+    'mobile',
+    'computer',
+    'embedded',
+    'yazılım',
+    'yazilim',
+    'bilgisayar',
+    'gömülü',
+    'gomulu',
+    'bilişim',
+    'bilisim',
+    'ar-ge',
+    'arge',
+  ],
+  [
+    'data',
+    'ai',
+    'ml',
+    'analytics',
+    'veri',
+    'yapay zeka',
+    'yapay',
+    'makine öğrenmesi',
+    'makine ogrenmesi',
+    'iş zekası',
+    'is zekasi',
+  ],
+  [
+    'electrical',
+    'electronics',
+    'hardware',
+    'elektrik',
+    'elektronik',
+    'donanım',
+    'donanim',
+    'avionics',
+    'aviyonik',
+  ],
+  ['mechanical', 'mechatronics', 'makine', 'mekatronik', 'automotive', 'otomotiv'],
+  ['industrial', 'endüstri', 'endustri', 'operations', 'operasyon', 'planlama', 'planning'],
+  ['finance', 'financial', 'accounting', 'finans', 'muhasebe', 'denetim', 'audit', 'hazine'],
+  ['marketing', 'pazarlama', 'growth', 'dijital pazarlama', 'digital marketing', 'brand', 'marka'],
+  ['product', 'ürün', 'urun', 'ux', 'ui', 'design', 'tasarım', 'tasarim'],
+  ['human resources', 'hr', 'people', 'talent acquisition', 'insan kaynakları', 'insan kaynaklari'],
+  ['legal', 'law', 'hukuk', 'avukat', 'compliance', 'uyum'],
 ];
 
-function tokenMatchesWithSynonyms(haystack: string, token: string): boolean {
-  if (token.length <= 3) {
-    if (new RegExp(`(?:^|[^a-z0-9çğıöşü])${token}(?:$|[^a-z0-9çğıöşü])`, 'i').test(haystack)) {
-      return true;
-    }
-  } else if (haystack.includes(token)) {
+function singleWordMatch(haystack: string, word: string): boolean {
+  if (word.length <= 3) {
+    return new RegExp(`(?:^|[^a-z0-9çğıöşü])${word}(?:$|[^a-z0-9çğıöşü])`, 'i').test(haystack);
+  }
+  return haystack.includes(word);
+}
+
+function tokenMatchesWithSynonyms(
+  haystackNorm: string,
+  haystackFolded: string,
+  tokenNorm: string
+): boolean {
+  const tokenFolded = foldTrAscii(tokenNorm);
+  if (singleWordMatch(haystackNorm, tokenNorm) || singleWordMatch(haystackFolded, tokenFolded)) {
     return true;
   }
+
   for (const grp of BILINGUAL_SYNONYM_GROUPS) {
-    if (grp.includes(token)) {
-      return grp.some((syn) =>
-        syn.length <= 3
-          ? new RegExp(`(?:^|[^a-z0-9çğıöşü])${syn}(?:$|[^a-z0-9çğıöşü])`, 'i').test(haystack)
-          : haystack.includes(syn)
-      );
+    const inGroup = grp.some((g) => g === tokenNorm || foldTrAscii(g) === tokenFolded);
+    if (inGroup) {
+      return grp.some((syn) => {
+        const synFolded = foldTrAscii(syn);
+        return singleWordMatch(haystackNorm, syn) || singleWordMatch(haystackFolded, synFolded);
+      });
     }
   }
   return false;
@@ -284,13 +556,17 @@ export function matchesAnyQuery(
     .filter(Boolean);
   if (cleanQueries.length === 0) return true;
 
-  const haystack = normalizeTrLower(text);
+  const haystackNorm = normalizeTrLower(text);
+  const haystackFolded = foldTrAscii(text);
 
   const parsedQueries = cleanQueries.map((q) => {
     const qLower = normalizeTrLower(q);
+    const qFolded = foldTrAscii(q);
     const allTokens = qLower.split(/[^a-z0-9çğıöşü+#.]+/i).filter((t) => t.length >= 2);
-    const domainTokens = allTokens.filter((t) => !GENERIC_QUERY_MODIFIERS.has(t));
-    return { qLower, allTokens, domainTokens };
+    const domainTokens = allTokens.filter(
+      (t) => !GENERIC_QUERY_MODIFIERS.has(t) && !GENERIC_QUERY_MODIFIERS.has(foldTrAscii(t))
+    );
+    return { qLower, qFolded, allTokens, domainTokens };
   });
 
   const hasAnyDomainQuery = parsedQueries.some((pq) => pq.domainTokens.length > 0);
@@ -298,20 +574,32 @@ export function matchesAnyQuery(
   for (const pq of parsedQueries) {
     if (pq.domainTokens.length === 0) {
       // Do not allow purely generic queries like "Uzun Dönem Stajyer" or "Aday Mühendis"
-      // to wildcard-match unrelated HR/Finance/Ops internships when domain queries exist!
+      // to wildcard-match unrelated internships when domain queries exist.
       if (hasAnyDomainQuery) continue;
-      if (internshipOnly && pq.allTokens.some((t) => haystack.includes(t))) {
+      if (
+        internshipOnly &&
+        pq.allTokens.some(
+          (t) => haystackNorm.includes(t) || haystackFolded.includes(foldTrAscii(t))
+        )
+      ) {
         return true;
       }
-      if (!internshipOnly && pq.allTokens.every((t) => haystack.includes(t))) {
+      if (
+        !internshipOnly &&
+        pq.allTokens.every(
+          (t) => haystackNorm.includes(t) || haystackFolded.includes(foldTrAscii(t))
+        )
+      ) {
         return true;
       }
       continue;
     }
 
-    if (haystack.includes(pq.qLower)) return true;
+    if (haystackNorm.includes(pq.qLower) || haystackFolded.includes(pq.qFolded)) return true;
 
-    const matchedCount = pq.domainTokens.filter((t) => tokenMatchesWithSynonyms(haystack, t)).length;
+    const matchedCount = pq.domainTokens.filter((t) =>
+      tokenMatchesWithSynonyms(haystackNorm, haystackFolded, t)
+    ).length;
     if (pq.domainTokens.length === 1 && matchedCount === 1) return true;
     if (pq.domainTokens.length >= 2 && matchedCount >= Math.ceil(pq.domainTokens.length * 0.5)) {
       return true;
@@ -335,6 +623,8 @@ const EU_CITY_AND_COUNTRY_MARKERS = [
   'frankfurt',
   'cologne',
   'stuttgart',
+  'darmstadt',
+  'karlsruhe',
   'netherlands',
   'amsterdam',
   'rotterdam',
@@ -433,31 +723,36 @@ const NON_EU_EXCLUSION_MARKERS = [
   'mexico',
 ];
 
+const TURKEY_CITIES = [
+  'turkey',
+  'türkiye',
+  'turkiye',
+  'istanbul',
+  'ankara',
+  'izmir',
+  'bursa',
+  'antalya',
+  'kocaeli',
+  'gebze',
+  'manisa',
+  'eskişehir',
+  'eskisehir',
+  'kayseri',
+  'konya',
+  'sivas',
+  'adana',
+  'sakarya',
+  'mersin',
+  'gaziantep',
+  'teknopark',
+  'teknokent',
+];
+
 export function isTurkeyLocation(location: string): boolean {
   const l = normalizeTrLower(location || '');
+  const f = foldTrAscii(location || '');
   if (!l) return false;
-  if (
-    l.includes('turkey') ||
-    l.includes('türkiye') ||
-    l.includes('turkiye') ||
-    l.includes('istanbul') ||
-    l.includes('ankara') ||
-    l.includes('izmir') ||
-    l.includes('bursa') ||
-    l.includes('antalya') ||
-    l.includes('kocaeli') ||
-    l.includes('gebze') ||
-    l.includes('manisa') ||
-    l.includes('eskişehir') ||
-    l.includes('eskisehir') ||
-    l.includes('kayseri') ||
-    l.includes('konya') ||
-    l.includes('sivas') ||
-    l.includes('adana') ||
-    l.includes('sakarya') ||
-    l.includes('mersin') ||
-    l.includes('gaziantep')
-  ) {
+  if (TURKEY_CITIES.some((c) => l.includes(c) || f.includes(c))) {
     return true;
   }
   return /(?:^|,\s*)tr$/i.test(l.trim());
@@ -480,7 +775,6 @@ export function isEuropeanOrRemoteLocation(
 
   if (hasEuOrWorldwide) return true;
 
-  // Exclude explicit US/India/APAC-only tags when "remote" doesn't specify EU
   if (NON_EU_EXCLUSION_MARKERS.some((m) => lower.includes(m))) {
     return false;
   }

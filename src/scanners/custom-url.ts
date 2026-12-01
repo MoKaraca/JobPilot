@@ -2,13 +2,17 @@ import { detectApplyStrategy } from '../automation/ats-detector.js';
 import { openScraperPage } from '../automation/browser.js';
 import { generateJson, isAiConfigured } from '../brain/ai.js';
 import { scanSingleAtsTarget } from './ats-boards.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import {
   canonicalExternalId,
+  extractEmailFromText,
   isEuropeanOrRemoteLocation,
   isInternshipPosting,
   isNoiseOrOffTargetPosting,
+  isTurkeyLocation,
   matchesAnyQuery,
+  politeFetch,
+  stripHtml,
 } from './utils.js';
 
 function tryParseAtsTargetFromUrl(rawUrl: string): string | null {
@@ -40,15 +44,192 @@ function tryParseAtsTargetFromUrl(rawUrl: string): string | null {
   return null;
 }
 
+/**
+ * Fast, deterministic HTTP HTML & JSON-LD extractor for university career centers,
+ * technopark job boards (YTÜ Teknopark, İTÜ ARI Teknokent, ODTÜ Teknokent, Bilkent Cyberpark),
+ * and company /careers or /kariyer pages — requires zero browser or LLM calls.
+ */
+export function extractDeterministicCareerPageJobs(
+  html: string,
+  baseUrl: string
+): Array<{ title: string; company: string; location: string; url: string; description: string }> {
+  const out: Array<{
+    title: string;
+    company: string;
+    location: string;
+    url: string;
+    description: string;
+  }> = [];
+  const seen = new Set<string>();
+  let defaultCompany = 'Career Portal';
+  try {
+    defaultCompany = new URL(baseUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    // Keep fallback
+  }
+
+  // 1. JSON-LD JobPosting / ItemList
+  const ldBlocks = [
+    ...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi),
+  ];
+  for (const blk of ldBlocks) {
+    try {
+      const parsed = JSON.parse(blk[1]);
+      const nodes = Array.isArray(parsed)
+        ? parsed
+        : parsed?.['@type'] === 'JobPosting'
+          ? [parsed]
+          : Array.isArray(parsed?.itemListElement)
+            ? parsed.itemListElement.map((e: Record<string, unknown>) => e.item || e)
+            : [];
+      for (const node of nodes) {
+        if (!node || typeof node !== 'object') continue;
+        const title = String(node.title || node.name || '').trim();
+        const rawHref = String(node.url || '').trim();
+        if (!title || !rawHref) continue;
+        const fullUrl = new URL(rawHref, baseUrl).toString().split('#')[0];
+        if (seen.has(fullUrl)) continue;
+        seen.add(fullUrl);
+        const company = String(node.hiringOrganization?.name || defaultCompany).trim();
+        const location = String(
+          node.jobLocation?.address?.addressLocality ||
+            node.jobLocation?.address?.addressCountry ||
+            ''
+        ).trim();
+        const description = stripHtml(String(node.description || '')).slice(0, 3500);
+        out.push({ title, company, location, url: fullUrl, description });
+      }
+    } catch {
+      // Ignore malformed JSON-LD
+    }
+  }
+
+  // 2. Career/internship anchor pattern extraction
+  const jobPathRx =
+    /(?:\/(?:job|jobs|career|careers|kariyer|ilan|ilanlar|is-ilani|staj|stajyer|position|opening|vacancy|opportunity|duyuru)[s\/_-]|gh_jid=|lever\.co\/|ashbyhq\.com\/|workable\.com\/)/i;
+  const navNoiseRx =
+    /^(apply|başvur|detay|incele|devamını oku|read more|home|ana sayfa|kariyer|careers|jobs|all jobs|tüm ilanlar|login|giriş|kayıt|privacy|gizlilik|çerez|cookie)$/i;
+
+  const anchorRx = /<a[^>]*href="([^"#]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  for (const m of html.matchAll(anchorRx)) {
+    const rawHref = m[1].replace(/&amp;/g, '&').trim();
+    if (!rawHref || rawHref.startsWith('javascript:') || rawHref.startsWith('mailto:')) continue;
+    let fullUrl = '';
+    try {
+      fullUrl = new URL(rawHref, baseUrl).toString().split('#')[0];
+    } catch {
+      continue;
+    }
+    if (fullUrl === baseUrl.split('#')[0] || seen.has(fullUrl)) continue;
+
+    const text = stripHtml(m[2]).replace(/\s+/g, ' ').trim();
+    if (!text || text.length < 5 || text.length > 140 || navNoiseRx.test(text)) continue;
+
+    const looksLikeJobLink =
+      jobPathRx.test(fullUrl) ||
+      isInternshipPosting(text) ||
+      /\b(engineer|developer|intern|staj[a-zçğıöşü]*|mühendis[a-zçğıöşü]*|muhendis[a-z]*|analyst|analist|specialist|uzman)\b/i.test(
+        text
+      );
+    if (!looksLikeJobLink) continue;
+
+    seen.add(fullUrl);
+    out.push({
+      title: text,
+      company: defaultCompany,
+      location: isTurkeyLocation(`${baseUrl} ${text}`) ? 'Türkiye' : '',
+      url: fullUrl,
+      description: `${text} (${defaultCompany})`,
+    });
+    if (out.length >= 40) break;
+  }
+
+  return out;
+}
+
 export async function scanCustomCareerUrl(
   careerUrl: string,
-  ctx?: ScanContext
+  ctx?: ScanContext,
+  diag?: ScanDiagnostics
 ): Promise<DiscoveredJob[]> {
-  // Fast zero-browser path if user pasted a Greenhouse/Lever/Ashby/SmartRecruiters/Workable board URL
+  const d = diag || ctx?.diagnostics;
+  const subCtx = ctx && d ? { ...ctx, diagnostics: d } : ctx;
+
+  // 1. Fast zero-browser ATS API path
   const atsTarget = tryParseAtsTargetFromUrl(careerUrl);
-  if (atsTarget && ctx) {
-    const atsJobs = await scanSingleAtsTarget(atsTarget, ctx);
+  if (atsTarget && subCtx) {
+    const atsJobs = await scanSingleAtsTarget(atsTarget, subCtx);
     if (atsJobs.length > 0) return atsJobs;
+  }
+
+  const filterAndMapCandidates = (
+    rawItems: Array<{
+      title: string;
+      company: string;
+      location: string;
+      url: string;
+      description?: string;
+    }>
+  ): DiscoveredJob[] => {
+    const mapped: DiscoveredJob[] = [];
+    for (const j of rawItems) {
+      if (!j.title || !j.url) continue;
+      if (d) d.fetchedRaw++;
+      const desc = j.description || `${j.title} at ${j.company || careerUrl}`;
+      if (isNoiseOrOffTargetPosting(j.title, desc, ctx?.excludedKeywords, ctx?.queries)) {
+        if (d) d.droppedNoise++;
+        continue;
+      }
+      const isIntern = isInternshipPosting(j.title, desc);
+      if (ctx?.internshipOnly && !isIntern) {
+        if (d) d.droppedNonIntern++;
+        continue;
+      }
+      if (
+        ctx &&
+        ctx.queries.length > 0 &&
+        !matchesAnyQuery(`${j.title} ${j.company} ${desc}`, ctx.queries, ctx.internshipOnly)
+      ) {
+        if (d) d.droppedQuery++;
+        continue;
+      }
+      const detected = detectApplyStrategy(j.url, undefined, extractEmailFromText(desc));
+      const inTr = isTurkeyLocation(`${j.location} ${careerUrl} ${j.title}`);
+      const intl = !inTr && isEuropeanOrRemoteLocation(j.location || '', ctx?.targetCountries || []);
+      mapped.push({
+        source: 'custom_url',
+        externalId: canonicalExternalId(j.url),
+        title: j.title,
+        company: j.company || new URL(careerUrl).hostname,
+        location: j.location || (inTr ? 'Türkiye' : intl ? 'Europe' : 'Remote'),
+        workMode: /remote|uzaktan/i.test(`${j.title} ${j.location}`) ? 'Remote' : '',
+        url: j.url,
+        applyUrl: detected.resolvedApplyUrl,
+        applyStrategy: detected.strategy,
+        applyEmail: extractEmailFromText(desc),
+        description: desc,
+        isInternational: intl,
+        isInternship: isIntern,
+      });
+    }
+    return mapped;
+  };
+
+  // 2. Fast HTTP HTML / JSON-LD extraction (works for university career centers, technoparks & SSR pages without browser/AI)
+  try {
+    const res = await politeFetch(careerUrl, { timeoutMs: 12000, retries: 1 });
+    if (res.ok) {
+      const html = await res.text();
+      const deterministic = extractDeterministicCareerPageJobs(html, careerUrl);
+      if (deterministic.length > 0) {
+        const filtered = filterAndMapCandidates(deterministic);
+        if (filtered.length > 0 || ctx?.allowBrowser === false || !isAiConfigured()) {
+          return filtered;
+        }
+      }
+    }
+  } catch {
+    // Fall through to browser + AI extractor if allowed
   }
 
   if (!isAiConfigured() || ctx?.allowBrowser === false) return [];
@@ -86,34 +267,7 @@ export async function scanCustomCareerUrl(
       )}\n\nReturn JSON: {"jobs": [{"title": "...", "company": "...", "location": "...", "url": "..."}]}`,
     });
 
-    return (parsed.jobs || [])
-      .filter((j) => {
-        if (!j.title || !j.url) return false;
-        if (isNoiseOrOffTargetPosting(j.title)) return false;
-        if (ctx?.internshipOnly && !isInternshipPosting(j.title)) return false;
-        if (ctx && ctx.queries.length > 0 && !matchesAnyQuery(`${j.title} ${j.company}`, ctx.queries, ctx.internshipOnly)) {
-          return false;
-        }
-        return true;
-      })
-      .map((j) => {
-        const detected = detectApplyStrategy(j.url);
-        const intl = isEuropeanOrRemoteLocation(j.location || '', ctx?.targetCountries || []);
-        return {
-          source: 'custom_url',
-          externalId: canonicalExternalId(j.url),
-          title: j.title,
-          company: j.company || new URL(careerUrl).hostname,
-          location: j.location || (intl ? 'Europe' : 'Türkiye'),
-          workMode: /remote/i.test(j.location || '') ? 'Remote' : '',
-          url: j.url,
-          applyUrl: detected.resolvedApplyUrl,
-          applyStrategy: detected.strategy,
-          description: `${j.title} at ${j.company || careerUrl}`,
-          isInternational: intl,
-          isInternship: isInternshipPosting(j.title),
-        };
-      });
+    return filterAndMapCandidates(parsed.jobs || []);
   } catch {
     return [];
   } finally {
@@ -124,7 +278,8 @@ export async function scanCustomCareerUrl(
 export const erasmusCareersScanner: JobScanner = {
   id: 'erasmus_careers',
   name: 'Erasmus Careers (Best-Effort)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (!ctx.internationalEnabled || ctx.searchScope === 'domestic' || ctx.allowBrowser === false) {
       return [];
     }
@@ -146,7 +301,9 @@ export const erasmusCareersScanner: JobScanner = {
 
       const cards = await page.evaluate(() => {
         const links = Array.from(
-          document.querySelectorAll<HTMLAnchorElement>('a[href*="/traineeship"], a[href*="/offer"], a[href*="/job"]')
+          document.querySelectorAll<HTMLAnchorElement>(
+            'a[href*="/traineeship"], a[href*="/offer"], a[href*="/job"]'
+          )
         );
         const seen = new Set<string>();
         const out: Array<{ title: string; company: string; location: string; url: string }> = [];
@@ -168,8 +325,13 @@ export const erasmusCareersScanner: JobScanner = {
 
       const enQueries = ctx.enQueries && ctx.enQueries.length > 0 ? ctx.enQueries : ctx.queries;
       for (const c of cards) {
-        if (isNoiseOrOffTargetPosting(c.title)) continue;
+        if (d) d.fetchedRaw++;
+        if (isNoiseOrOffTargetPosting(c.title, '', ctx.excludedKeywords, enQueries)) {
+          if (d) d.droppedNoise++;
+          continue;
+        }
         if (enQueries.length > 0 && !matchesAnyQuery(`${c.title} ${c.company}`, enQueries, true)) {
+          if (d) d.droppedQuery++;
           continue;
         }
         results.push({

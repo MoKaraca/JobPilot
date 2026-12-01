@@ -1,11 +1,12 @@
 import { openScraperPage } from '../automation/browser.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import { isInternshipPosting, isNoiseOrOffTargetPosting } from './utils.js';
 
 export const indeedTrScanner: JobScanner = {
   id: 'indeed_tr',
   name: 'Indeed Turkey (Legacy)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (ctx.searchScope === 'international' || ctx.allowBrowser === false) return [];
     const results: DiscoveredJob[] = [];
     const handle = await openScraperPage({ language: 'tr' }).catch(() => null);
@@ -55,8 +56,15 @@ export const indeedTrScanner: JobScanner = {
           });
 
           for (const c of cards) {
-            if (isNoiseOrOffTargetPosting(c.title)) continue;
-            if (ctx.internshipOnly && !isInternshipPosting(c.title)) continue;
+            if (d) d.fetchedRaw++;
+            if (isNoiseOrOffTargetPosting(c.title, '', ctx.excludedKeywords, ctx.queries)) {
+              if (d) d.droppedNoise++;
+              continue;
+            }
+            if (ctx.internshipOnly && !isInternshipPosting(c.title)) {
+              if (d) d.droppedNonIntern++;
+              continue;
+            }
             results.push({
               source: 'indeed_tr',
               externalId: c.jk,

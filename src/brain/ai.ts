@@ -71,6 +71,16 @@ function isLocalEndpoint(url: string): boolean {
   );
 }
 
+export function formatMissingAiConfigError(provider: ActiveAiInfo['provider']): string {
+  if (provider === 'openai_compatible') {
+    return 'OpenAI-compatible API is not configured. Set Base URL, Fast Model, and API Key in Settings → AI Provider or in your .env file.';
+  }
+  if (provider === 'gemini') {
+    return 'GEMINI_API_KEY is not configured. Add it in Settings → AI Provider or in your .env file.';
+  }
+  return 'MISTRAL_API_KEY is not configured. Add it in Settings → AI Provider or in your .env file.';
+}
+
 export function resolveActiveAiConfig(): ActiveAiInfo {
   let settings: ReturnType<typeof getAutomationSettings> | null = null;
   try {
@@ -79,15 +89,31 @@ export function resolveActiveAiConfig(): ActiveAiInfo {
     settings = null;
   }
 
-  const provider: ActiveAiInfo['provider'] =
-    settings?.aiProvider || (config.aiProvider === 'gemini' ? 'gemini' : 'mistral');
+  let provider: ActiveAiInfo['provider'] = settings?.aiProvider || config.aiProvider;
+  const mistralPlaceholder = 'your_mistral_api_key_here';
+  const geminiPlaceholder = 'your_gemini_api_key_here';
+  const hasAnyMistral = Boolean(
+    (settings?.mistralApiKey && settings.mistralApiKey.trim() !== mistralPlaceholder) ||
+      (process.env.MISTRAL_API_KEY && process.env.MISTRAL_API_KEY.trim() !== mistralPlaceholder)
+  );
+  if (provider === 'mistral' && !hasAnyMistral) {
+    if (config.aiProviderExplicit && config.aiProvider !== 'mistral') {
+      provider = config.aiProvider;
+    } else if ((process.env.OPENAI_BASE_URL || settings?.customApiBaseUrl || '').trim()) {
+      provider = 'openai_compatible';
+    } else if (
+      process.env.GEMINI_API_KEY &&
+      process.env.GEMINI_API_KEY.trim() !== geminiPlaceholder
+    ) {
+      provider = 'gemini';
+    }
+  }
 
   if (provider === 'gemini') {
     const settingsKey = (settings?.geminiApiKey || '').trim();
     const envKey = (process.env.GEMINI_API_KEY || config.geminiApiKey || '').trim();
-    const placeholder = 'your_gemini_api_key_here';
-    const validSettings = settingsKey && settingsKey !== placeholder ? settingsKey : '';
-    const validEnv = envKey && envKey !== placeholder ? envKey : '';
+    const validSettings = settingsKey && settingsKey !== geminiPlaceholder ? settingsKey : '';
+    const validEnv = envKey && envKey !== geminiPlaceholder ? envKey : '';
     const activeKey = validSettings || validEnv;
     const model = (settings?.geminiModel || '').trim() || config.geminiModel || 'gemini-2.5-flash';
     return {
@@ -103,13 +129,36 @@ export function resolveActiveAiConfig(): ActiveAiInfo {
   }
 
   if (provider === 'openai_compatible') {
-    const baseUrl = (settings?.customApiBaseUrl || process.env.OPENAI_BASE_URL || '').trim().replace(/\/+$/, '');
+    const baseUrl = (
+      settings?.customApiBaseUrl ||
+      process.env.OPENAI_BASE_URL ||
+      config.openaiBaseUrl ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
     const settingsKey = (settings?.customApiKey || '').trim();
-    const envKey = (process.env.OPENAI_API_KEY || '').trim();
+    const envKey = (process.env.OPENAI_API_KEY || config.openaiApiKey || '').trim();
     const activeKey = settingsKey || envKey;
-    const fastModel = (settings?.customFastModel || '').trim();
-    const smartModel = (settings?.customSmartModel || '').trim() || fastModel;
-    const embedModel = (settings?.customEmbedModel || '').trim();
+    const fastModel = (
+      settings?.customFastModel ||
+      process.env.OPENAI_FAST_MODEL ||
+      config.openaiFastModel ||
+      ''
+    ).trim();
+    const smartModel =
+      (
+        settings?.customSmartModel ||
+        process.env.OPENAI_SMART_MODEL ||
+        config.openaiSmartModel ||
+        ''
+      ).trim() || fastModel;
+    const embedModel = (
+      settings?.customEmbedModel ||
+      process.env.OPENAI_EMBED_MODEL ||
+      config.openaiEmbedModel ||
+      ''
+    ).trim();
     const keyOptional = Boolean(baseUrl && isLocalEndpoint(baseUrl));
     return {
       provider: 'openai_compatible',
@@ -125,10 +174,9 @@ export function resolveActiveAiConfig(): ActiveAiInfo {
 
   const settingsKey = (settings?.mistralApiKey || '').trim();
   const envKey = (process.env.MISTRAL_API_KEY || config.mistralApiKey || '').trim();
-  const placeholder = 'your_mistral_api_key_here';
 
-  const validSettingsKey = settingsKey && settingsKey !== placeholder ? settingsKey : '';
-  const validEnvKey = envKey && envKey !== placeholder ? envKey : '';
+  const validSettingsKey = settingsKey && settingsKey !== mistralPlaceholder ? settingsKey : '';
+  const validEnvKey = envKey && envKey !== mistralPlaceholder ? envKey : '';
   const activeKey = validSettingsKey || validEnvKey;
   const keySource: ActiveAiInfo['keySource'] = validSettingsKey
     ? 'settings'
@@ -282,11 +330,7 @@ export async function generateText(options: {
 }): Promise<string> {
   const aiInfo = resolveActiveAiConfig();
   if (!aiInfo.configured) {
-    throw new Error(
-      aiInfo.provider === 'mistral'
-        ? 'MISTRAL_API_KEY is not configured. Add it in Settings → Mistral AI or in your .env file.'
-        : 'GEMINI_API_KEY is not configured.'
-    );
+    throw new Error(formatMissingAiConfigError(aiInfo.provider));
   }
 
   const model = options.tier === 'fast' ? aiInfo.fastModel : aiInfo.smartModel;
@@ -357,11 +401,7 @@ export async function generateJson<T>(options: {
 }): Promise<T> {
   const aiInfo = resolveActiveAiConfig();
   if (!aiInfo.configured) {
-    throw new Error(
-      aiInfo.provider === 'mistral'
-        ? 'MISTRAL_API_KEY is not configured. Add it in Settings → Mistral AI or in your .env file.'
-        : 'GEMINI_API_KEY is not configured.'
-    );
+    throw new Error(formatMissingAiConfigError(aiInfo.provider));
   }
 
   const model = options.tier === 'fast' ? aiInfo.fastModel : aiInfo.smartModel;
@@ -503,7 +543,7 @@ export async function testAiConnection(): Promise<{
       provider: info.provider,
       model: info.fastModel,
       latencyMs: Date.now() - started,
-      error: 'No API key configured. Enter your Mistral API key in Settings or .env.',
+      error: formatMissingAiConfigError(info.provider),
     };
   }
   try {

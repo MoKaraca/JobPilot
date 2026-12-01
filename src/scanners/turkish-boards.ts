@@ -1,8 +1,9 @@
 import { openScraperPage } from '../automation/browser.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import {
   canonicalExternalId,
   extractEmailFromText,
+  hasGenericInternshipTitleOnly,
   isInternshipPosting,
   isNoiseOrOffTargetPosting,
   matchesAnyQuery,
@@ -10,19 +11,46 @@ import {
   stripHtml,
 } from './utils.js';
 
+function extractJsonLdEmployerAndDescription(html: string): {
+  company?: string;
+  description?: string;
+} {
+  const ldBlocks = [
+    ...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi),
+  ];
+  for (const blk of ldBlocks) {
+    try {
+      const parsed = JSON.parse(blk[1]) as Record<string, unknown>;
+      if (parsed && (parsed['@type'] === 'JobPosting' || typeof parsed.description === 'string')) {
+        const org = parsed.hiringOrganization as { name?: string } | undefined;
+        const company = org?.name ? String(org.name).trim() : undefined;
+        const description = parsed.description
+          ? stripHtml(String(parsed.description)).slice(0, 4000)
+          : undefined;
+        return { company, description };
+      }
+    } catch {
+      // Ignore non-JobPosting JSON-LD
+    }
+  }
+  return {};
+}
+
 export const toptalentScanner: JobScanner = {
   id: 'toptalent',
-  name: 'Toptalent (TR Internships)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  name: 'Toptalent (TR Internships & Early Career)',
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (ctx.searchScope === 'international') return [];
 
     const results: DiscoveredJob[] = [];
     const seenIds = new Set<string>();
-    const queries = ctx.trQueries && ctx.trQueries.length > 0 ? ctx.trQueries : ctx.queries;
+    const queries = Array.from(new Set([...(ctx.trQueries || []), ...ctx.queries]));
     const candidates: Array<{ id: string; title: string; company: string; url: string }> = [];
 
     const listingUrls = [
       'https://toptalent.co/is-ilanlari/staj-ilanlari',
+      'https://toptalent.co/staj-programlari',
       'https://toptalent.co/is-ilanlari/yazilim-is-ilanlari',
       'https://toptalent.co/is-ilanlari/muhendis-is-ilanlari',
     ];
@@ -30,6 +58,7 @@ export const toptalentScanner: JobScanner = {
     for (const listUrl of listingUrls) {
       try {
         const res = await politeFetch(listUrl, { timeoutMs: 12000 });
+        if (res.status === 429 && d) d.rateLimited = true;
         if (!res.ok) continue;
         const html = await res.text();
         const matches = [
@@ -53,11 +82,8 @@ export const toptalentScanner: JobScanner = {
           const anchorText = stripHtml(m[3]).slice(0, 140);
           const title = anchorText && anchorText.length >= 5 ? anchorText : slugTitle;
           if (!title || title.length < 4) continue;
-          if (ctx.internshipOnly && !isInternshipPosting(title) && !listUrl.includes('staj-ilanlari')) {
-            continue;
-          }
           candidates.push({ id, title, company: 'Toptalent Employer', url });
-          if (candidates.length >= 24) break;
+          if (candidates.length >= 28) break;
         }
       } catch {
         // Continue to next listing page
@@ -101,7 +127,7 @@ export const toptalentScanner: JobScanner = {
                   .replace(/\s+/g, ' ')
                   .trim();
                 out.push({ id, title: title.slice(0, 140), company: company.slice(0, 80), url: href });
-                if (out.length >= 20) break;
+                if (out.length >= 22) break;
               }
               return out;
             });
@@ -116,9 +142,14 @@ export const toptalentScanner: JobScanner = {
     }
 
     for (const c of candidates) {
-      if (isNoiseOrOffTargetPosting(c.title)) continue;
+      if (d) d.fetchedRaw++;
+      if (isNoiseOrOffTargetPosting(c.title, '', ctx.excludedKeywords, queries)) {
+        if (d) d.droppedNoise++;
+        continue;
+      }
+
       let company = c.company;
-      let description = `${c.title} (Toptalent Internship Listing)`;
+      let description = `${c.title} (Toptalent Listing)`;
       let closed = false;
 
       try {
@@ -134,24 +165,47 @@ export const toptalentScanner: JobScanner = {
           ) {
             closed = true;
           }
-          const h2Match = dHtml.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
-          const compCandidate = stripHtml(h2Match?.[1] || '').slice(0, 80);
-          if (compCandidate.length >= 2) company = compCandidate;
-          const mainMatch =
-            dHtml.match(/<main[^>]*>([\s\S]*?)<\/main>/i) ||
-            dHtml.match(/<article[^>]*>([\s\S]*?)<\/article>/i);
-          const descText = stripHtml(mainMatch?.[1] || dHtml).slice(0, 4000);
-          if (descText.length > 60) description = descText;
+          const ldInfo = extractJsonLdEmployerAndDescription(dHtml);
+          if (ldInfo.company) {
+            company = ldInfo.company.slice(0, 80);
+          } else {
+            const ogTitle = dHtml.match(/property="og:title"\s+content="([^"]+)"/i)?.[1];
+            if (ogTitle && ogTitle.includes(' - ')) {
+              const parts = ogTitle.split(' - ').map((s) => s.trim());
+              if (parts[1] && !/toptalent/i.test(parts[1])) company = parts[1].slice(0, 80);
+            }
+          }
+          if (ldInfo.description && ldInfo.description.length > 60) {
+            description = ldInfo.description;
+          } else {
+            const mainMatch =
+              dHtml.match(/<main[^>]*>([\s\S]*?)<\/main>/i) ||
+              dHtml.match(/<article[^>]*>([\s\S]*?)<\/article>/i);
+            const descText = stripHtml(mainMatch?.[1] || dHtml).slice(0, 4000);
+            if (descText.length > 60) description = descText;
+          }
         }
       } catch {
         // Keep summary metadata
       }
 
-      if (closed || isNoiseOrOffTargetPosting(c.title, description)) continue;
+      if (closed) continue;
+      if (isNoiseOrOffTargetPosting(c.title, description, ctx.excludedKeywords, queries)) {
+        if (d) d.droppedNoise++;
+        continue;
+      }
+
+      const isIntern = isInternshipPosting(c.title, description);
+      if (ctx.internshipOnly && !isIntern) {
+        if (d) d.droppedNonIntern++;
+        continue;
+      }
+
       if (
         queries.length > 0 &&
-        !matchesAnyQuery(`${c.title} ${description.slice(0, 700)}`, queries, true)
+        !matchesAnyQuery(`${c.title} ${company} ${description.slice(0, 1200)}`, queries, ctx.internshipOnly)
       ) {
+        if (d) d.droppedQuery++;
         continue;
       }
 
@@ -168,7 +222,7 @@ export const toptalentScanner: JobScanner = {
         applyEmail: extractEmailFromText(description),
         description,
         isInternational: false,
-        isInternship: true,
+        isInternship: isIntern,
       });
     }
 
@@ -178,37 +232,41 @@ export const toptalentScanner: JobScanner = {
 
 export const youthallScanner: JobScanner = {
   id: 'youthall',
-  name: 'Youthall (TR Internships)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  name: 'Youthall (TR Internships & Talent Programs)',
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (ctx.searchScope === 'international') return [];
 
     const results: DiscoveredJob[] = [];
     const seenIds = new Set<string>();
-    const queries = ctx.trQueries && ctx.trQueries.length > 0 ? ctx.trQueries : ctx.queries;
+    const queries = Array.from(new Set([...(ctx.trQueries || []), ...ctx.queries]));
+    const rawCandidates: Array<{ extId: string; title: string; company: string; url: string; roleSlug: string }> = [];
 
-    // 1. Fast HTTP + JSON-LD extraction (with SHA-256 canonicalExternalId instead of broken Base64 slice!)
-    try {
-      const res = await politeFetch('https://www.youthall.com/tr/jobs/?employment=internship', {
-        timeoutMs: 12000,
-      });
-      const fallbackRes = !res.ok
-        ? await politeFetch('https://www.youthall.com/tr/is-ilanlari/stajyer/', { timeoutMs: 12000 })
-        : res;
+    const feedUrls = [
+      'https://www.youthall.com/tr/jobs/?employment=internship',
+      'https://www.youthall.com/tr/is-ilanlari/stajyer/',
+      'https://www.youthall.com/tr/talent-programs/',
+    ];
 
-      if (fallbackRes.ok) {
-        const html = await fallbackRes.text();
+    for (const feedUrl of feedUrls) {
+      try {
+        const res = await politeFetch(feedUrl, { timeoutMs: 12000 });
+        if (res.status === 429 && d) d.rateLimited = true;
+        if (!res.ok) continue;
+        const html = await res.text();
 
-        // Youthall SSR job URLs follow: https://www.youthall.com/tr/<CompanySlug>/<role-slug>_<id>/
+        // Match both absolute and relative Youthall job & talent-program URLs
         const yhUrlRx =
-          /href="(https?:\/\/www\.youthall\.com\/tr\/([A-Za-z0-9_-]+)\/([a-z0-9-]+)_(\d+)\/?)"[^>]*>([\s\S]*?)<\/a>/gi;
+          /href="((?:https?:\/\/www\.youthall\.com)?\/tr\/([A-Za-z0-9_-]+)\/([a-z0-9-]+)_(\d+)\/?)"[^>]*>([\s\S]*?)<\/a>/gi;
         for (const m of html.matchAll(yhUrlRx)) {
-          const rawUrl = m[1].split('?')[0];
+          const rawHref = m[1].split('?')[0];
+          const fullUrl = rawHref.startsWith('http') ? rawHref : `https://www.youthall.com${rawHref}`;
           const compSlug = m[2];
           const roleSlug = m[3];
-          if (/^(etkinlikler|okullar|araclar|rehber|blog|youth-awards|is-ilanlari)$/i.test(compSlug)) {
+          if (/^(etkinlikler|okullar|araclar|rehber|blog|youth-awards|is-ilanlari|jobs)$/i.test(compSlug)) {
             continue;
           }
-          const extId = canonicalExternalId(rawUrl);
+          const extId = canonicalExternalId(fullUrl);
           if (seenIds.has(extId)) continue;
           seenIds.add(extId);
 
@@ -216,31 +274,15 @@ export const youthallScanner: JobScanner = {
           const slugReadable = roleSlug
             .replace(/-/g, ' ')
             .replace(/\b\w/g, (c) => c.toUpperCase());
-          const title = (innerText && innerText.length >= 5 && innerText.length <= 120 ? innerText : slugReadable).slice(
-            0,
-            130
-          );
-          const company = compSlug.replace(/[-_]/g, ' ');
+          const title = (
+            innerText && innerText.length >= 5 && innerText.length <= 120 ? innerText : slugReadable
+          ).slice(0, 130);
+          const company =
+            compSlug.toLowerCase() === 'talent-programs'
+              ? 'Youthall Talent Program'
+              : compSlug.replace(/[-_]/g, ' ');
 
-          if (isNoiseOrOffTargetPosting(title)) continue;
-          if (queries.length > 0 && !matchesAnyQuery(`${title} ${roleSlug} ${company}`, queries, true)) {
-            continue;
-          }
-
-          results.push({
-            source: 'youthall',
-            externalId: extId,
-            title,
-            company,
-            location: 'Türkiye',
-            workMode: '',
-            url: rawUrl,
-            applyUrl: rawUrl,
-            applyStrategy: 'generic_form',
-            description: `${title} at ${company} (Youthall Internship)`,
-            isInternational: false,
-            isInternship: true,
-          });
+          rawCandidates.push({ extId, title, company, url: fullUrl, roleSlug });
         }
 
         const ldBlocks = [
@@ -248,130 +290,170 @@ export const youthallScanner: JobScanner = {
         ];
         for (const blk of ldBlocks) {
           try {
-            const parsed = JSON.parse(blk[1]) as
-              | {
-                  '@type'?: string;
-                  itemListElement?: Array<{
-                    url?: string;
-                    name?: string;
-                    item?: {
-                      url?: string;
-                      name?: string;
-                      title?: string;
-                      hiringOrganization?: { name?: string };
-                    };
-                  }>;
-                }
-              | Array<Record<string, unknown>>;
+            const parsed = JSON.parse(blk[1]) as {
+              itemListElement?: Array<{
+                url?: string;
+                name?: string;
+                item?: {
+                  url?: string;
+                  name?: string;
+                  title?: string;
+                  hiringOrganization?: { name?: string };
+                };
+              }>;
+            };
             const items = !Array.isArray(parsed) && parsed.itemListElement ? parsed.itemListElement : [];
             for (const entry of items) {
               const rawUrl = entry.url || entry.item?.url || '';
               const title = (entry.name || entry.item?.name || entry.item?.title || '').trim();
               if (!rawUrl || !title) continue;
-              const extId = canonicalExternalId(rawUrl);
+              const fullUrl = rawUrl.startsWith('http') ? rawUrl : `https://www.youthall.com${rawUrl}`;
+              const extId = canonicalExternalId(fullUrl);
               if (seenIds.has(extId)) continue;
               seenIds.add(extId);
-
-              if (isNoiseOrOffTargetPosting(title)) continue;
-              if (queries.length > 0 && !matchesAnyQuery(title, queries, true)) continue;
               const company = entry.item?.hiringOrganization?.name?.trim() || 'Youthall Employer';
-
-              results.push({
-                source: 'youthall',
-                externalId: extId,
-                title,
-                company,
-                location: 'Türkiye',
-                workMode: '',
-                url: rawUrl,
-                applyUrl: rawUrl,
-                applyStrategy: 'generic_form',
-                description: `${title} at ${company} (Youthall Internship)`,
-                isInternational: false,
-                isInternship: true,
-              });
+              rawCandidates.push({ extId, title, company, url: fullUrl, roleSlug: title.toLowerCase() });
             }
           } catch {
             // Ignore non-JobPosting JSON-LD block
           }
         }
+      } catch {
+        // Continue to next Youthall feed URL
       }
-    } catch {
-      // Fallback to Playwright DOM below
     }
 
-    if (results.length > 0 || ctx.allowBrowser === false) return results.slice(0, 20);
-
-    // 2. Playwright DOM fallback with media/image blocking
-    const handle = await openScraperPage({ language: 'tr' }).catch(() => null);
-    if (handle) {
-      try {
-        const resp = await handle.page.goto('https://www.youthall.com/tr/is-ilanlari/stajyer/', {
-          waitUntil: 'domcontentloaded',
-          timeout: 20000,
-        });
-        if (!resp || resp.status() >= 400) return [];
-        await handle.page.waitForTimeout(2000);
-
-        const cards = await handle.page.evaluate(() => {
-          const links = Array.from(
-            document.querySelectorAll<HTMLAnchorElement>(
-              'a[href*="/ilan/"], a[href*="/is-ilani/"], a[href*="/jobs/"], a[href*="/talent-program"]'
-            )
-          );
-          const seen = new Set<string>();
-          const out: Array<{ title: string; company: string; url: string }> = [];
-          for (const a of links) {
-            const href = a.href.split('?')[0];
-            if (!href || seen.has(href) || href.endsWith('/jobs/') || href.endsWith('/stajyer/')) {
-              continue;
-            }
-            seen.add(href);
-            const card = a.closest('article, li, div') || a;
-            const title = (card.querySelector('h2, h3, h4')?.textContent || a.textContent || '')
-              .replace(/\s+/g, ' ')
-              .trim();
-            if (!title || title.length < 4) continue;
-            const company = (
-              card.querySelector('[class*="company"], span, small')?.textContent ||
-              'Youthall Employer'
-            )
-              .replace(/\s+/g, ' ')
-              .trim();
-            out.push({ title: title.slice(0, 120), company: company.slice(0, 80), url: href });
-            if (out.length >= 22) break;
-          }
-          return out;
-        });
-
-        for (const c of cards) {
-          const extId = canonicalExternalId(c.url);
-          if (seenIds.has(extId)) continue;
-          seenIds.add(extId);
-          if (isNoiseOrOffTargetPosting(c.title)) continue;
-          if (queries.length > 0 && !matchesAnyQuery(`${c.title} ${c.company}`, queries, true)) {
-            continue;
-          }
-          results.push({
-            source: 'youthall',
-            externalId: extId,
-            title: c.title,
-            company: c.company,
-            location: 'Türkiye',
-            workMode: '',
-            url: c.url,
-            applyUrl: c.url,
-            applyStrategy: 'generic_form',
-            description: `${c.title} at ${c.company} (Youthall Internship)`,
-            isInternational: false,
-            isInternship: true,
+    if (rawCandidates.length === 0 && ctx.allowBrowser !== false) {
+      const handle = await openScraperPage({ language: 'tr' }).catch(() => null);
+      if (handle) {
+        try {
+          const resp = await handle.page.goto('https://www.youthall.com/tr/is-ilanlari/stajyer/', {
+            waitUntil: 'domcontentloaded',
+            timeout: 20000,
           });
+          if (resp && resp.status() < 400) {
+            await handle.page.waitForTimeout(2000);
+            const cards = await handle.page.evaluate(() => {
+              const links = Array.from(
+                document.querySelectorAll<HTMLAnchorElement>(
+                  'a[href*="/ilan/"], a[href*="/is-ilani/"], a[href*="/jobs/"], a[href*="/talent-program"], a[href*="_"]'
+                )
+              );
+              const seen = new Set<string>();
+              const out: Array<{ title: string; company: string; url: string }> = [];
+              for (const a of links) {
+                const href = a.href.split('?')[0];
+                if (
+                  !href ||
+                  seen.has(href) ||
+                  href.endsWith('/jobs/') ||
+                  href.endsWith('/stajyer/') ||
+                  !/youthall\.com\/tr\/[A-Za-z0-9_-]+\/[a-z0-9-]+_\d+/i.test(href)
+                ) {
+                  continue;
+                }
+                seen.add(href);
+                const card = a.closest('article, li, div') || a;
+                const title = (card.querySelector('h2, h3, h4')?.textContent || a.textContent || '')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+                if (!title || title.length < 4) continue;
+                const company = (
+                  card.querySelector('[class*="company"], span, small')?.textContent ||
+                  'Youthall Employer'
+                )
+                  .replace(/\s+/g, ' ')
+                  .trim();
+                out.push({ title: title.slice(0, 120), company: company.slice(0, 80), url: href });
+                if (out.length >= 25) break;
+              }
+              return out;
+            });
+            for (const c of cards) {
+              const extId = canonicalExternalId(c.url);
+              if (seenIds.has(extId)) continue;
+              seenIds.add(extId);
+              rawCandidates.push({ extId, title: c.title, company: c.company, url: c.url, roleSlug: '' });
+            }
+          }
+        } catch {
+          // Ignore browser error
+        } finally {
+          await handle.release();
         }
-      } catch {
-        // Ignore fallback error
-      } finally {
-        await handle.release();
       }
+    }
+
+    let detailFetches = 0;
+    const maxDetailFetches = 12;
+
+    for (const c of rawCandidates.slice(0, 35)) {
+      if (d) d.fetchedRaw++;
+      if (isNoiseOrOffTargetPosting(c.title, '', ctx.excludedKeywords, queries)) {
+        if (d) d.droppedNoise++;
+        continue;
+      }
+
+      let company = c.company;
+      let description = `${c.title} at ${company} (Youthall Internship)`;
+      let matched =
+        queries.length === 0 ||
+        matchesAnyQuery(`${c.title} ${c.roleSlug} ${company}`, queries, ctx.internshipOnly);
+
+      // Branded corporate staj/talent programs on Youthall ("Genç Yetenek", "CampUs", "Uzun Dönem Staj")
+      // list engineering/business departments inside the detail body.
+      if (
+        !matched &&
+        (hasGenericInternshipTitleOnly(c.title) || c.url.includes('/talent-programs/')) &&
+        detailFetches < maxDetailFetches
+      ) {
+        detailFetches++;
+        try {
+          const dRes = await politeFetch(c.url, { timeoutMs: 9000, retries: 0 });
+          if (dRes.ok) {
+            const dHtml = await dRes.text();
+            const ld = extractJsonLdEmployerAndDescription(dHtml);
+            if (ld.company && /Youthall/i.test(company)) company = ld.company.slice(0, 80);
+            if (ld.description && ld.description.length > 50) {
+              description = ld.description;
+            } else {
+              const bodySnippet = stripHtml(
+                dHtml.match(/<main[^>]*>([\s\S]*?)<\/main>/i)?.[1] || dHtml
+              ).slice(0, 3500);
+              if (bodySnippet.length > 60) description = bodySnippet;
+            }
+            matched = matchesAnyQuery(
+              `${c.title} ${company} ${description.slice(0, 1800)}`,
+              queries,
+              ctx.internshipOnly
+            );
+          }
+        } catch {
+          // Keep card metadata
+        }
+      }
+
+      if (!matched) {
+        if (d) d.droppedQuery++;
+        continue;
+      }
+
+      results.push({
+        source: 'youthall',
+        externalId: c.extId,
+        title: c.title,
+        company,
+        location: 'Türkiye',
+        workMode: /uzaktan|remote/i.test(description) ? 'Remote' : '',
+        url: c.url,
+        applyUrl: c.url,
+        applyStrategy: 'generic_form',
+        applyEmail: extractEmailFromText(description),
+        description,
+        isInternational: false,
+        isInternship: true,
+      });
+      if (results.length >= 25) break;
     }
 
     return results;
@@ -381,7 +463,8 @@ export const youthallScanner: JobScanner = {
 export const yenibirisScanner: JobScanner = {
   id: 'yenibiris',
   name: 'Yenibiriş (Legacy)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (ctx.searchScope === 'international' || ctx.allowBrowser === false) return [];
     const results: DiscoveredJob[] = [];
     const handle = await openScraperPage({ language: 'tr' }).catch(() => null);
@@ -423,8 +506,15 @@ export const yenibirisScanner: JobScanner = {
           });
 
           for (const c of cards) {
-            if (isNoiseOrOffTargetPosting(c.title)) continue;
-            if (ctx.internshipOnly && !isInternshipPosting(c.title)) continue;
+            if (d) d.fetchedRaw++;
+            if (isNoiseOrOffTargetPosting(c.title, '', ctx.excludedKeywords, ctx.queries)) {
+              if (d) d.droppedNoise++;
+              continue;
+            }
+            if (ctx.internshipOnly && !isInternshipPosting(c.title)) {
+              if (d) d.droppedNonIntern++;
+              continue;
+            }
             results.push({
               source: 'yenibiris',
               externalId: canonicalExternalId(c.url),
@@ -455,7 +545,8 @@ export const yenibirisScanner: JobScanner = {
 export const secretcvScanner: JobScanner = {
   id: 'secretcv',
   name: 'Secretcv (Legacy)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const d = diag || ctx.diagnostics;
     if (ctx.searchScope === 'international' || ctx.allowBrowser === false) return [];
     const results: DiscoveredJob[] = [];
     const seenIds = new Set<string>();
@@ -502,10 +593,20 @@ export const secretcvScanner: JobScanner = {
           });
 
           for (const c of cards) {
-            if (seenIds.has(c.id)) continue;
+            if (seenIds.has(c.id)) {
+              if (d) d.droppedDuplicate++;
+              continue;
+            }
             seenIds.add(c.id);
-            if (isNoiseOrOffTargetPosting(c.title)) continue;
-            if (ctx.internshipOnly && !isInternshipPosting(c.title)) continue;
+            if (d) d.fetchedRaw++;
+            if (isNoiseOrOffTargetPosting(c.title, '', ctx.excludedKeywords, ctx.queries)) {
+              if (d) d.droppedNoise++;
+              continue;
+            }
+            if (ctx.internshipOnly && !isInternshipPosting(c.title)) {
+              if (d) d.droppedNonIntern++;
+              continue;
+            }
             results.push({
               source: 'secretcv',
               externalId: c.id,

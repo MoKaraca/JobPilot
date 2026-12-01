@@ -1,6 +1,7 @@
 import { detectApplyStrategy, isAutoApplyReady } from '../automation/ats-detector.js';
 import {
   AiAuthOrConfigError,
+  getActiveAiInfo,
   isAuthOrConfigError,
   QuotaExceededError,
 } from '../brain/ai.js';
@@ -36,9 +37,14 @@ import {
   yenibirisScanner,
   youthallScanner,
 } from './turkish-boards.js';
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
 import {
-  isEuropeanOrRemoteLocation,
+  createScanDiagnostics,
+  DiscoveredJob,
+  JobScanner,
+  ScanContext,
+  ScanDiagnostics,
+} from './types.js';
+import {
   isInternshipPosting,
   isNoiseOrOffTargetPosting,
   isSeniorExclusion,
@@ -62,6 +68,40 @@ const SCANNERS: Record<string, JobScanner> = {
   secretcv: secretcvScanner,
 };
 
+function providerKeyLabel(): string {
+  const p = getActiveAiInfo().provider;
+  if (p === 'mistral') return 'Mistral API Key';
+  if (p === 'gemini') return 'Gemini API Key';
+  return 'AI API Key';
+}
+
+export function buildStatusNote(stat: ScanSourceStat): string {
+  if (stat.error) return `Failed: ${stat.error}`;
+  const raw = stat.fetchedRaw ?? stat.discovered;
+  if (stat.rateLimited && raw === 0) return 'Rate-limited (HTTP 429) — 0 raw listings';
+  if (raw === 0) return 'Source returned 0 raw listings';
+  const parts: string[] = [`${raw} raw`];
+  if (stat.droppedNonIntern) parts.push(`${stat.droppedNonIntern} non-intern`);
+  if (stat.droppedQuery) parts.push(`${stat.droppedQuery} off-query`);
+  if (stat.droppedNoise) parts.push(`${stat.droppedNoise} excluded/noise`);
+  if (stat.droppedLocation) parts.push(`${stat.droppedLocation} out-of-scope`);
+  if (stat.droppedSeen) parts.push(`${stat.droppedSeen} duplicate`);
+  parts.push(`${stat.added} new`);
+  if (stat.rateLimited) parts.push('rate-limited');
+  return parts.join(' · ');
+}
+
+function applyDiagnosticsToStat(stat: ScanSourceStat, diag: ScanDiagnostics, jobsCount: number): void {
+  stat.discovered = jobsCount;
+  stat.fetchedRaw = Math.max(diag.fetchedRaw, jobsCount);
+  stat.droppedNoise = (stat.droppedNoise || 0) + diag.droppedNoise;
+  stat.droppedNonIntern = (stat.droppedNonIntern || 0) + diag.droppedNonIntern;
+  stat.droppedQuery = (stat.droppedQuery || 0) + diag.droppedQuery;
+  stat.droppedLocation = (stat.droppedLocation || 0) + diag.droppedLocation;
+  stat.droppedSeen = (stat.droppedSeen || 0) + diag.droppedDuplicate;
+  if (diag.rateLimited) stat.rateLimited = true;
+}
+
 export function buildScanContext(options?: { allowBrowser?: boolean }): ScanContext {
   const settings = getAutomationSettings();
   const profile = getProfile();
@@ -72,8 +112,7 @@ export function buildScanContext(options?: { allowBrowser?: boolean }): ScanCont
     settings.internshipOnly
   );
 
-  const locations =
-    profile.targetLocations.length > 0 ? profile.targetLocations : ['İstanbul', 'Remote'];
+  const locations = profile.targetLocations.length > 0 ? profile.targetLocations : [];
 
   const targetCountries =
     settings.targetCountries.length > 0
@@ -84,6 +123,7 @@ export function buildScanContext(options?: { allowBrowser?: boolean }): ScanCont
     queries: plan.allQueries,
     enQueries: plan.enQueries,
     trQueries: plan.trQueries,
+    excludedKeywords: settings.excludedKeywords || [],
     allowBrowser: options?.allowBrowser ?? true,
     locations,
     internationalEnabled: settings.internationalInternshipsEnabled,
@@ -131,18 +171,19 @@ export async function scorePendingJobs(limit = 200): Promise<{
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const keyLabel = providerKeyLabel();
     if (err instanceof QuotaExceededError) {
       await sendAlert({
         type: 'warning',
-        title: 'Mistral API Rate / Quota Limit Reached — Scoring Paused',
+        title: 'AI Rate / Quota Limit Reached — Scoring Paused',
         message: `Scored ${scoredCount} pending job(s) before hitting the rate/quota limit. ${getPendingDiscoveredJobs().length} job(s) remain pending.`,
         sendEmail: false,
       });
     } else if (err instanceof AiAuthOrConfigError || isAuthOrConfigError(err)) {
       await sendAlert({
         type: 'error',
-        title: 'AI Scoring Failed — Check Mistral API Key',
-        message: `Could not score ${pending.length} pending job(s): ${msg}. Open Settings & Mistral to paste a valid API key.`,
+        title: `AI Scoring Failed — Check ${keyLabel}`,
+        message: `Could not score ${pending.length} pending job(s): ${msg}. Open Settings → AI Provider to configure a valid API key.`,
         sendEmail: false,
       });
     } else {
@@ -170,7 +211,6 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
   scanRun: ScanRunRecord;
 }> {
   const startedAt = new Date().toISOString();
-  // Incrementally sync Obsidian Brain notes if any changed via Syncthing
   await syncObsidianBrain({ force: false, embedMemories: false }).catch(() => {});
 
   const settings = getAutomationSettings();
@@ -198,6 +238,7 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
     const scanner = SCANNERS[boardId];
     if (!scanner) continue;
     const t0 = Date.now();
+    const diag = createScanDiagnostics();
     const stat: ScanSourceStat = {
       boardId,
       name: scanner.name,
@@ -207,14 +248,16 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
       fetchedRaw: 0,
       droppedSeen: 0,
       droppedNoise: 0,
+      droppedNonIntern: 0,
+      droppedQuery: 0,
+      droppedLocation: 0,
     };
     statMap.set(boardId, stat);
     sourceStats.push(stat);
 
     try {
-      const jobs = await scanner.scan(ctx);
-      stat.discovered = jobs.length;
-      stat.fetchedRaw = jobs.length;
+      const jobs = await scanner.scan({ ...ctx, diagnostics: diag }, diag);
+      applyDiagnosticsToStat(stat, diag, jobs.length);
       discovered.push(...jobs);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -227,6 +270,7 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
 
   for (const customUrl of settings.customCareerUrls) {
     const t0 = Date.now();
+    const diag = createScanDiagnostics();
     const stat: ScanSourceStat = {
       boardId: `custom:${customUrl}`,
       name: `Custom URL (${customUrl})`,
@@ -236,13 +280,15 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
       fetchedRaw: 0,
       droppedSeen: 0,
       droppedNoise: 0,
+      droppedNonIntern: 0,
+      droppedQuery: 0,
+      droppedLocation: 0,
     };
     statMap.set(stat.boardId, stat);
     sourceStats.push(stat);
     try {
-      const jobs = await scanCustomCareerUrl(customUrl, ctx);
-      stat.discovered = jobs.length;
-      stat.fetchedRaw = jobs.length;
+      const jobs = await scanCustomCareerUrl(customUrl, { ...ctx, diagnostics: diag }, diag);
+      applyDiagnosticsToStat(stat, diag, jobs.length);
       discovered.push(...jobs);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -258,7 +304,9 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
     statMap.get(
       ['greenhouse', 'lever', 'ashby', 'smartrecruiters', 'workable'].includes(source)
         ? 'ats_boards'
-        : ''
+        : source === 'custom_url'
+          ? Array.from(statMap.keys()).find((k) => k.startsWith('custom:')) || ''
+          : ''
     );
 
   const newJobs: JobRecord[] = [];
@@ -267,7 +315,7 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
   for (const item of discovered) {
     const stat = resolveStatForSource(item.source);
 
-    if (isNoiseOrOffTargetPosting(item.title, item.description)) {
+    if (isNoiseOrOffTargetPosting(item.title, item.description, ctx.excludedKeywords, ctx.queries)) {
       if (stat) stat.droppedNoise = (stat.droppedNoise || 0) + 1;
       continue;
     }
@@ -277,11 +325,11 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
       continue;
     }
 
-    const normComp = item.company.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const isPlaceholderComp = /employer$|host$/.test(item.company.trim().toLowerCase());
+    const normComp = item.company.toLowerCase().replace(/[^a-z0-9çğıöşü]/gi, '');
+    const isPlaceholderComp = /employer$|host$|^career portal$/i.test(item.company.trim());
     const dedupKey = isPlaceholderComp
       ? `${item.source}::${item.externalId}`
-      : `${normComp}::${item.title.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+      : `${normComp}::${item.title.toLowerCase().replace(/[^a-z0-9çğıöşü]/gi, '')}`;
 
     if (seenInBatch.has(dedupKey)) {
       if (stat) stat.droppedSeen = (stat.droppedSeen || 0) + 1;
@@ -300,7 +348,7 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
       ? false
       : isInternshipPosting(item.title, item.description);
     if (ctx.internshipOnly && !isIntern) {
-      if (stat) stat.droppedNoise = (stat.droppedNoise || 0) + 1;
+      if (stat) stat.droppedNonIntern = (stat.droppedNonIntern || 0) + 1;
       continue;
     }
     const language = detectEmployerLanguage(`${item.title} ${item.description}`, isIntl);
@@ -337,6 +385,13 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
     }
   }
 
+  for (const stat of sourceStats) {
+    stat.statusNote = buildStatusNote(stat);
+    console.info(
+      `[ScanTelemetry] ${stat.boardId} (${(stat.durationMs / 1000).toFixed(1)}s): ${stat.statusNote}`
+    );
+  }
+
   // Prioritize ATS & Auto-Apply Ready jobs when scoring in batches
   const toScore = getPendingDiscoveredJobs().slice(0, 40);
 
@@ -350,12 +405,13 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
       scoredCount = evaluated.size;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const keyLabel = providerKeyLabel();
       if (err instanceof QuotaExceededError) {
         quotaPaused = true;
         errors.push(`AI scoring paused (rate/quota): ${msg}`);
         await sendAlert({
           type: 'warning',
-          title: 'Mistral API Rate / Quota Limit Reached — Scoring Paused',
+          title: 'AI Rate / Quota Limit Reached — Scoring Paused',
           message: `Saved ${newJobs.length} newly discovered job(s) to your database. AI scoring paused cleanly and will resume automatically on the next cycle.`,
         });
       } else if (err instanceof AiAuthOrConfigError || isAuthOrConfigError(err)) {
@@ -363,8 +419,8 @@ export async function runJobScan(options?: { allowBrowser?: boolean }): Promise<
         errors.push(`AI scoring failed: ${msg}`);
         await sendAlert({
           type: 'error',
-          title: 'AI Scoring Failed — Check Mistral API Key',
-          message: `Saved ${newJobs.length} newly discovered job(s), but AI scoring failed (${msg}). Update your Mistral API key in Settings & Mistral.`,
+          title: `AI Scoring Failed — Check ${keyLabel}`,
+          message: `Saved ${newJobs.length} newly discovered job(s), but AI scoring failed (${msg}). Update your ${keyLabel} in Settings → AI Provider.`,
         });
       } else {
         scoringFailed = true;

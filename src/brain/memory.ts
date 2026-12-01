@@ -6,6 +6,8 @@ import {
 } from '../db/database.js';
 import { embedText, generateJson, isAiConfigured } from './ai.js';
 
+import { foldTrAscii, normalizeTrLower } from '../scanners/utils.js';
+
 export function cosineSimilarity(a: number[], b: number[]): number {
   if (a.length !== b.length || a.length === 0) return 0;
   let dot = 0;
@@ -21,15 +23,19 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 }
 
 export function keywordScore(query: string, item: MemoryItem): number {
-  const words = query
-    .toLowerCase()
-    .split(/\W+/)
+  const words = normalizeTrLower(query)
+    .split(/[^a-z0-9çğıöşü+#.]+/i)
     .filter((w) => w.length > 2);
   if (words.length === 0) return 0;
-  const haystack = `${item.title} ${item.content} ${item.tags.join(' ')} ${item.category}`.toLowerCase();
+  const rawText = `${item.title} ${item.content} ${item.tags.join(' ')} ${item.category}`;
+  const haystackNorm = normalizeTrLower(rawText);
+  const haystackFolded = foldTrAscii(rawText);
   let hits = 0;
   for (const word of words) {
-    if (haystack.includes(word)) hits++;
+    const foldedWord = foldTrAscii(word);
+    if (haystackNorm.includes(word) || haystackFolded.includes(foldedWord)) {
+      hits++;
+    }
   }
   return hits / words.length;
 }

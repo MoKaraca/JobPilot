@@ -1,16 +1,22 @@
 {
-  "name": "personal-ai-job-bot",
-  "version": "1.0.0",
-  "description": "Self-hosted Personal AI Job-Hunting & Auto-Apply Bot for TrueNAS SCALE",
+  "name": "jobpilot-ai",
+  "version": "2.0.0",
+  "description": "Self-hosted AI Career & Internship Discovery, Application Tailoring, and Writing Assistant",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "dev:web": "vite",
     "build": "npm run build:server && npm run build:web",
     "build:server": "tsc -p tsconfig.json",
     "build:web": "vite build",
+    "typecheck": "tsc --noEmit",
     "start": "node dist/server.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "docker:build": "docker compose -f deployment/truenas-docker/docker-compose.yml build",
+    "docker:up": "docker compose -f deployment/truenas-docker/docker-compose.yml up -d"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",

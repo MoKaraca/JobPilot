@@ -17,10 +17,35 @@ export interface DiscoveredJob {
   postedAt?: string;
 }
 
+export interface ScanDiagnostics {
+  fetchedRaw: number;
+  droppedNoise: number;
+  droppedNonIntern: number;
+  droppedQuery: number;
+  droppedLocation: number;
+  droppedDuplicate: number;
+  rateLimited: boolean;
+  notes: string[];
+}
+
+export function createScanDiagnostics(): ScanDiagnostics {
+  return {
+    fetchedRaw: 0,
+    droppedNoise: 0,
+    droppedNonIntern: 0,
+    droppedQuery: 0,
+    droppedLocation: 0,
+    droppedDuplicate: 0,
+    rateLimited: false,
+    notes: [],
+  };
+}
+
 export interface ScanContext {
   queries: string[];
   enQueries?: string[];
   trQueries?: string[];
+  excludedKeywords?: string[];
   allowBrowser?: boolean;
   locations: string[];
   internationalEnabled: boolean;
@@ -29,10 +54,11 @@ export interface ScanContext {
   targetCountries: string[];
   atsCompanySlugs: string[];
   linkedinEasyApplyOnly: boolean;
+  diagnostics?: ScanDiagnostics;
 }
 
 export interface JobScanner {
   id: string;
   name: string;
-  scan(ctx: ScanContext): Promise<DiscoveredJob[]>;
+  scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]>;
 }

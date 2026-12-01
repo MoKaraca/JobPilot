@@ -1,4 +1,4 @@
-import { DiscoveredJob, JobScanner, ScanContext } from './types.js';
+import { DiscoveredJob, JobScanner, ScanContext, ScanDiagnostics } from './types.js';
 import {
   extractEmailFromText,
   isEuropeanOrRemoteLocation,
@@ -17,17 +17,19 @@ function shouldKeepPosting(
   description: string,
   location: string,
   workMode: string,
-  tags: string[] = []
+  tags: string[] = [],
+  diag?: ScanDiagnostics
 ): { keep: boolean; isInternational: boolean; isInternship: boolean } {
-  if (isNoiseOrOffTargetPosting(title, description)) {
+  if (diag) diag.fetchedRaw++;
+
+  if (isNoiseOrOffTargetPosting(title, description, ctx.excludedKeywords, ctx.queries)) {
+    if (diag) diag.droppedNoise++;
     return { keep: false, isInternational: false, isInternship: false };
   }
   const isIntern = isInternshipPosting(title, description, tags);
-  if (ctx.internshipOnly && !isIntern) {
+  if (ctx.internshipOnly && (!isIntern || isSeniorExclusion(title))) {
+    if (diag) diag.droppedNonIntern++;
     return { keep: false, isInternational: false, isInternship: false };
-  }
-  if ((ctx.internshipOnly || ctx.internationalEnabled) && isSeniorExclusion(title)) {
-    return { keep: false, isInternational: false, isInternship: isIntern };
   }
 
   const locSignal = `${location} ${title}`;
@@ -36,21 +38,20 @@ function shouldKeepPosting(
   const isIntl = !inTurkey;
 
   if (ctx.searchScope === 'domestic' && !inTurkey) {
+    if (diag) diag.droppedLocation++;
     return { keep: false, isInternational: true, isInternship: isIntern };
   }
   if (ctx.searchScope === 'international' && inTurkey) {
+    if (diag) diag.droppedLocation++;
     return { keep: false, isInternational: isIntl, isInternship: isIntern };
   }
   if (!ctx.internationalEnabled && !inTurkey) {
+    if (diag) diag.droppedLocation++;
     return { keep: false, isInternational: isIntl, isInternship: isIntern };
   }
   if (ctx.internationalEnabled && isIntl && !inEuOrRemote) {
+    if (diag) diag.droppedLocation++;
     return { keep: false, isInternational: isIntl, isInternship: isIntern };
-  }
-
-  // When international internships mode is active on general boards, prioritize internships unless query explicitly matches non-intern
-  if (ctx.internationalEnabled && ctx.internshipOnly && !isIntern) {
-    return { keep: false, isInternational: isIntl, isInternship: false };
   }
 
   const queryMatch = matchesAnyQuery(
@@ -59,6 +60,7 @@ function shouldKeepPosting(
     ctx.internshipOnly
   );
   if (!queryMatch) {
+    if (diag) diag.droppedQuery++;
     return { keep: false, isInternational: isIntl, isInternship: isIntern };
   }
 
@@ -93,7 +95,7 @@ async function scanGreenhouseBoard(slug: string, ctx: ScanContext): Promise<Disc
     const location = (job.location?.name || '').trim();
     const description = stripHtml(job.content || '');
     const tags = (job.departments || []).map((d) => d.name || '').filter(Boolean);
-    const filter = shouldKeepPosting(ctx, title, description, location, '', tags);
+    const filter = shouldKeepPosting(ctx, title, description, location, '', tags, ctx.diagnostics);
     if (!filter.keep) continue;
 
     const absUrl = job.absolute_url || `https://boards.greenhouse.io/${slug}/jobs/${job.id}`;
@@ -161,7 +163,7 @@ async function scanLeverBoard(slug: string, ctx: ScanContext): Promise<Discovere
       (post.descriptionPlain || '').trim() || stripHtml(post.description || '');
     const tags = [post.categories?.commitment || '', post.categories?.team || ''].filter(Boolean);
 
-    const filter = shouldKeepPosting(ctx, title, description, location, workMode, tags);
+    const filter = shouldKeepPosting(ctx, title, description, location, workMode, tags, ctx.diagnostics);
     if (!filter.keep) continue;
 
     const url = post.hostedUrl || `https://jobs.lever.co/${slug}/${post.id}`;
@@ -224,7 +226,7 @@ async function scanAshbyBoard(slug: string, ctx: ScanContext): Promise<Discovere
       (job.descriptionPlain || '').trim() || stripHtml(job.descriptionHtml || '');
     const tags = [job.employmentType || '', job.department || ''].filter(Boolean);
 
-    const filter = shouldKeepPosting(ctx, title, description, location, workMode, tags);
+    const filter = shouldKeepPosting(ctx, title, description, location, workMode, tags, ctx.diagnostics);
     if (!filter.keep) continue;
 
     const jobUrl = job.jobUrl || `https://jobs.ashbyhq.com/${slug}/${job.id}`;
@@ -298,7 +300,7 @@ async function scanSmartRecruitersBoard(slug: string, ctx: ScanContext): Promise
     const workMode = item.location?.remote ? 'Remote' : '';
     const tags = [item.typeOfEmployment?.label || ''].filter(Boolean);
 
-    const filter = shouldKeepPosting(ctx, title, '', location, workMode, tags);
+    const filter = shouldKeepPosting(ctx, title, '', location, workMode, tags, ctx.diagnostics);
     if (!filter.keep) continue;
 
     let description = `${title} at ${item.company?.name || slug} (${location})`;
@@ -375,7 +377,7 @@ async function scanWorkableBoard(slug: string, ctx: ScanContext): Promise<Discov
       const location = [job.city, job.country].filter(Boolean).join(', ');
       const workMode = job.telecommuting ? 'Remote' : '';
       const tags = [job.department || ''].filter(Boolean);
-      const filter = shouldKeepPosting(ctx, title, '', location, workMode, tags);
+      const filter = shouldKeepPosting(ctx, title, '', location, workMode, tags, ctx.diagnostics);
       if (!filter.keep) continue;
 
       const url = job.url || `https://apply.workable.com/${slug}/j/${job.shortcode}/`;
@@ -427,7 +429,7 @@ async function scanWorkableBoard(slug: string, ctx: ScanContext): Promise<Discov
       const location = [locObj?.city, locObj?.country].filter(Boolean).join(', ');
       const workMode = job.remote ? 'Remote' : '';
       const tags = Array.isArray(job.department) ? job.department : [];
-      const filter = shouldKeepPosting(ctx, title, '', location, workMode, tags);
+      const filter = shouldKeepPosting(ctx, title, '', location, workMode, tags, ctx.diagnostics);
       if (!filter.keep) continue;
 
       const url = `https://apply.workable.com/${slug}/j/${job.shortcode}/`;
@@ -481,15 +483,16 @@ export async function scanSingleAtsTarget(
 export const atsBoardsScanner: JobScanner = {
   id: 'ats_boards',
   name: 'Direct ATS Boards (Greenhouse / Lever / Ashby / SmartRecruiters)',
-  async scan(ctx: ScanContext): Promise<DiscoveredJob[]> {
-    const slugs = (ctx.atsCompanySlugs || []).map((s) => s.trim()).filter(Boolean);
+  async scan(ctx: ScanContext, diag?: ScanDiagnostics): Promise<DiscoveredJob[]> {
+    const subCtx = diag ? { ...ctx, diagnostics: diag } : ctx;
+    const slugs = (subCtx.atsCompanySlugs || []).map((s) => s.trim()).filter(Boolean);
     if (slugs.length === 0) return [];
 
     const results: DiscoveredJob[] = [];
     for (let i = 0; i < slugs.length; i += 6) {
       const batch = slugs.slice(i, i + 6);
       const settled = await Promise.allSettled(
-        batch.map((target) => scanSingleAtsTarget(target, ctx))
+        batch.map((target) => scanSingleAtsTarget(target, subCtx))
       );
       for (const s of settled) {
         if (s.status === 'fulfilled') {

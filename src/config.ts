@@ -15,6 +15,15 @@ for (const dir of [dataDir, browserProfileDir, pdfDir, cvsDir, screenshotDir, up
   fs.mkdirSync(dir, { recursive: true });
 }
 
+function parseEnvAiProvider(
+  raw: string | undefined
+): 'mistral' | 'gemini' | 'openai_compatible' {
+  const clean = (raw || '').trim().toLowerCase();
+  if (clean === 'gemini') return 'gemini';
+  if (clean === 'openai_compatible' || clean === 'openai') return 'openai_compatible';
+  return 'mistral';
+}
+
 export const config = {
   port: Number(process.env.PORT || 3000),
   dataDir,
@@ -24,13 +33,19 @@ export const config = {
   cvsDir,
   screenshotDir,
   uploadsDir,
-  obsidianBrainDir: process.env.OBSIDIAN_BRAIN_DIR || '/obsidian-brain',
-  aiProvider: (process.env.AI_PROVIDER === 'gemini' ? 'gemini' : 'mistral') as 'mistral' | 'gemini',
+  obsidianBrainDir: (process.env.OBSIDIAN_BRAIN_DIR || '').trim(),
+  aiProvider: parseEnvAiProvider(process.env.AI_PROVIDER),
+  aiProviderExplicit: Boolean((process.env.AI_PROVIDER || '').trim()),
   mistralApiKey: process.env.MISTRAL_API_KEY || '',
   mistralBaseUrl: (process.env.MISTRAL_BASE_URL || 'https://api.mistral.ai/v1').replace(/\/+$/, ''),
   mistralFastModel: process.env.MISTRAL_FAST_MODEL || 'mistral-small-latest',
   mistralSmartModel: process.env.MISTRAL_SMART_MODEL || 'mistral-medium-latest',
   mistralEmbedModel: process.env.MISTRAL_EMBED_MODEL || 'mistral-embed',
+  openaiBaseUrl: (process.env.OPENAI_BASE_URL || '').trim().replace(/\/+$/, ''),
+  openaiApiKey: (process.env.OPENAI_API_KEY || '').trim(),
+  openaiFastModel: (process.env.OPENAI_FAST_MODEL || '').trim(),
+  openaiSmartModel: (process.env.OPENAI_SMART_MODEL || '').trim(),
+  openaiEmbedModel: (process.env.OPENAI_EMBED_MODEL || '').trim(),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
   geminiEmbedModel: process.env.GEMINI_EMBED_MODEL || 'text-embedding-004',

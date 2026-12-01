@@ -20,7 +20,7 @@ describe('Persona & Language Detection', () => {
     ).toBe('en');
   });
 
-  it('enforces English for user chat and auto-matched language for employer output', () => {
+  it('supports bilingual user chat matching and auto-matched language for employer output', () => {
     const db = initDatabase(':memory:');
     const profile = getProfile(db);
 
@@ -30,7 +30,7 @@ describe('Persona & Language Detection', () => {
       voiceSamples: [],
       mode: 'interview',
     });
-    expect(userPrompt).toContain('Always communicate with the user in **English**');
+    expect(userPrompt).toContain('LANGUAGE MATCHING');
     expect(userPrompt).toContain('NO FAKE ACTIONS');
     expect(userPrompt).toContain('INTERVIEW MODE ACTIVE');
 

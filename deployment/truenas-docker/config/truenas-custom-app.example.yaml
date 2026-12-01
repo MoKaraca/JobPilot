@@ -1,0 +1,37 @@
+# TrueNAS SCALE (24.10+ Electric Eel / 25.x) — Custom App YAML Reference
+# Usage in TrueNAS UI: Apps -> Discover Apps -> Custom App (three-dots) -> Install via YAML
+# Prerequisite: Build `jobpilot-ai:latest` locally on the TrueNAS host first (see ../README.md).
+
+services:
+  jobpilot:
+    image: jobpilot-ai:latest
+    pull_policy: never
+    container_name: jobpilot-ai
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: "production"
+      PORT: "3000"
+      DATA_DIR: "/data"
+      HEADLESS: "true"
+      APP_PASSWORD: "replace_with_strong_password"
+      # Uncomment if mounting an Obsidian vault below:
+      # OBSIDIAN_BRAIN_DIR: "/obsidian-brain"
+    volumes:
+      - /mnt/<YOUR_POOL>/apps/jobpilot/data:/data
+      # Optional read-only Obsidian vault dataset (e.g. synced via Syncthing):
+      # - /mnt/<YOUR_POOL>/syncthing/ObsidianBrain:/obsidian-brain:ro
+    shm_size: "1gb"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
