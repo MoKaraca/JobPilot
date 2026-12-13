@@ -19,6 +19,8 @@ import {
 import {
   addMemory,
   addVoiceSample,
+  DEFAULT_BUSINESS_SEARCH_QUERIES,
+  DEFAULT_ENABLED_BOARDS,
   deleteAssistantDocument,
   getAutomationSettings,
   getJob,
@@ -503,5 +505,57 @@ describe('Generalization, Turkish Internship Discovery & Career-Writing Assistan
 
     db.close();
     fs.rmSync(tmpDbPath, { force: true });
+  });
+
+  it('pre-configures Business Administration defaults and bilingual query expansions cleanly', () => {
+    const tmpDbPath = path.join(os.tmpdir(), `jobpilot-biz-defaults-${Date.now()}-${Math.random().toString(16).slice(2)}.db`);
+    try {
+      const db = initDatabase(tmpDbPath);
+      const settings = getAutomationSettings(db);
+      expect(settings.searchQueries).toEqual(DEFAULT_BUSINESS_SEARCH_QUERIES);
+      expect(settings.enabledBoards).toEqual(DEFAULT_ENABLED_BOARDS);
+      expect(settings.enabledBoards).not.toContain('vizyoner_genc');
+      expect(settings.excludedKeywords).toEqual([]);
+      db.close();
+    } finally {
+      for (const suffix of ['', '-wal', '-shm']) {
+        fs.rmSync(`${tmpDbPath}${suffix}`, { force: true });
+      }
+    }
+
+    const hrPlan = buildBilingualQueryPlan(['Human Resources'], ['HR Intern'], true);
+    expect(hrPlan.enQueries).toContain('HR Intern');
+    expect(hrPlan.enQueries).toContain('People & Culture Intern');
+    expect(hrPlan.trQueries).toContain('İnsan Kaynakları Stajyeri');
+
+    const opsPlan = buildBilingualQueryPlan(['Supply Chain & Operations'], [], true);
+    expect(opsPlan.enQueries).toContain('Operations Intern');
+    expect(opsPlan.enQueries).toContain('Supply Chain Intern');
+    expect(opsPlan.trQueries).toContain('Operasyon Stajyeri');
+    expect(opsPlan.trQueries).toContain('Tedarik Zinciri Stajyeri');
+
+    const consultingPlan = buildBilingualQueryPlan(['Management Consulting & Strategy'], [], true);
+    expect(consultingPlan.enQueries).toContain('Business Analyst Intern');
+    expect(consultingPlan.enQueries).toContain('Strategy Intern');
+    expect(consultingPlan.trQueries).toContain('İş Analisti Stajyeri');
+
+    const bizDevPlan = buildBilingualQueryPlan(['Business Development'], [], true);
+    expect(bizDevPlan.enQueries).toContain('Business Development Intern');
+    expect(bizDevPlan.trQueries).toContain('İş Geliştirme Stajyeri');
+
+    const auditPlan = buildBilingualQueryPlan(['Accounting & Audit'], [], true);
+    expect(auditPlan.enQueries).toContain('Accounting Intern');
+    expect(auditPlan.enQueries).toContain('Audit Intern');
+    expect(auditPlan.trQueries).toContain('Muhasebe Stajyeri');
+    expect(auditPlan.trQueries).toContain('Denetim Stajyeri');
+
+    const mtPlan = buildBilingualQueryPlan(['Business Administration'], ['Management Trainee'], true);
+    expect(mtPlan.enQueries).toContain('Management Trainee');
+    expect(mtPlan.enQueries).toContain('Business Administration Intern');
+    expect(mtPlan.trQueries).toContain('İşletme Stajyeri');
+    expect(mtPlan.trQueries).toContain('Yönetici Adayı');
+
+    const fallbackPlan = buildBilingualQueryPlan([], [], false);
+    expect(fallbackPlan.enQueries).toContain('Business Specialist');
   });
 });

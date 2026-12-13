@@ -4,6 +4,8 @@ JobPilot is a self-hosted, fact-guarded AI career discovery, application tailori
 
 It works for **any career discipline** (engineering, data, cybersecurity, product, design, finance, marketing, operations) and supports both **internship / student searches** (Türkiye domestic *staj / aday mühendis / İME* and international / Erasmus+ traineeships) and **full-time job searches**.
 
+> **Business Administration Edition (`business-administration-job-pilot` branch):** This branch is pre-configured out of the box for **Business Administration** students and early-career graduates. Fresh databases start with bilingual TR + EN search keywords (`Business Administration Intern`, `İşletme Stajyeri`, `Finance`, `Marketing`, `Human Resources`, `Operations`, `Supply Chain`, `Business Analyst`, `Management Trainee`), expanded bilingual query planning (including Accounting/Audit, Consulting/Strategy, and Business Development), high-yield Türkiye/EU internship boards (`Kariyer.net`, `Youthall`, `Toptalent`, `LinkedIn`, `Direct ATS`, `Arbeitnow`), consumer/fintech/e-commerce/enterprise ATS company boards, and an optional **Business Admin Preset** in **Settings → Excluded Title Keywords**.
+
 ---
 
 ## Key Features

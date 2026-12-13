@@ -636,7 +636,7 @@ export default function SettingsPage({
                     .filter(Boolean),
                 })
               }
-              placeholder="Software Engineering Intern, Yazılım Stajyeri, Aday Mühendis, Marketing Intern"
+              placeholder="Business Administration Intern, İşletme Stajyeri, Finance Intern, Marketing Intern, Management Trainee"
               className="w-full jp-input px-3 py-1.5 text-xs"
             />
           </div>
@@ -647,6 +647,31 @@ export default function SettingsPage({
                 Excluded Title Keywords (comma-separated, optional)
               </label>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettings({
+                      ...settings,
+                      excludedKeywords: [
+                        'software engineer',
+                        'yazılım mühendisi',
+                        'backend developer',
+                        'frontend developer',
+                        'devops',
+                        'siber güvenlik',
+                        'cybersecurity',
+                        'embedded',
+                        'gömülü sistem',
+                        'makine mühendisi',
+                        'elektrik mühendisi',
+                        'mekanik',
+                      ],
+                    })
+                  }
+                  className="jp-btn-secondary px-2 py-0.5 text-[10px]"
+                >
+                  Business Admin Preset
+                </button>
                 <button
                   type="button"
                   onClick={() =>
