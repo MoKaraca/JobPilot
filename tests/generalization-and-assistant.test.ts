@@ -1,7 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '../src/config.js';
 import {
   cleanUnnaturalAiTics,
   generateAssistantDocument,
@@ -43,9 +44,22 @@ import {
 
 describe('Generalization, Turkish Internship Discovery & Career-Writing Assistant', () => {
   const originalFetch = globalThis.fetch;
+  const originalEnvBrainDir = process.env.OBSIDIAN_BRAIN_DIR;
+  const originalConfigBrainDir = config.obsidianBrainDir;
+
+  beforeEach(() => {
+    delete process.env.OBSIDIAN_BRAIN_DIR;
+    config.obsidianBrainDir = '';
+  });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    if (originalEnvBrainDir !== undefined) {
+      process.env.OBSIDIAN_BRAIN_DIR = originalEnvBrainDir;
+    } else {
+      delete process.env.OBSIDIAN_BRAIN_DIR;
+    }
+    config.obsidianBrainDir = originalConfigBrainDir;
     vi.restoreAllMocks();
   });
 
@@ -71,6 +85,20 @@ describe('Generalization, Turkish Internship Discovery & Career-Writing Assistan
     expect(status.holdGuardrails).toEqual([]);
     expect(listMemories(db)).toEqual([]);
     db.close();
+  });
+
+  it('keeps fresh file-backed databases career-neutral without seeding engineering excludedKeywords', () => {
+    const tmpDbPath = path.join(os.tmpdir(), `jobpilot-fresh-neutral-${Date.now()}-${Math.random().toString(16).slice(2)}.db`);
+    try {
+      const db = initDatabase(tmpDbPath);
+      const settings = getAutomationSettings(db);
+      expect(settings.excludedKeywords).toEqual([]);
+      db.close();
+    } finally {
+      for (const suffix of ['', '-wal', '-shm']) {
+        fs.rmSync(`${tmpDbPath}${suffix}`, { force: true });
+      }
+    }
   });
 
   it('supports non-tech career paths and full-time international roles when internshipOnly is false', async () => {

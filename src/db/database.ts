@@ -751,6 +751,15 @@ export function initDatabase(dbPath: string): DatabaseSync {
   // V3 production migration: purge broken Base64 URL prefix locks in seen_jobs, clean non-intern junk,
   // merge expanded cyber/TR ATS boards + vizyoner_genc, and pause auto-apply until clean CV upload
   if (dbPath !== ':memory:') {
+    const hasExistingJobs =
+      (instance.prepare('SELECT COUNT(*) as c FROM jobs').get() as { c: number }).c > 0;
+    const hadPriorV3 =
+      (
+        instance
+          .prepare('SELECT COUNT(*) as c FROM automation_settings WHERE migratedV3 = 1')
+          .get() as { c: number }
+      ).c > 0;
+
     const v3Row = instance
       .prepare(
         'SELECT enabledBoards, atsCompanySlugs, minMatchScore, scanCron, internshipOnly, migratedV3 FROM automation_settings WHERE id = 1'
@@ -767,100 +776,105 @@ export function initDatabase(dbPath: string): DatabaseSync {
       | undefined;
 
     if (v3Row && !v3Row.migratedV3) {
-      // 1. Purge truncated Base64 hostname prefix locks that blocked Youthall, Himalayas, Custom URLs
-      instance
-        .prepare(
-          `DELETE FROM seen_jobs
-           WHERE source IN ('youthall', 'custom_url', 'erasmus_careers', 'yenibiris')
-              OR externalId LIKE 'himalayas-aHR0cHM6%'
-              OR externalId LIKE 'aHR0cHM6%'`
-        )
-        .run();
-
-      // 2. Clean pre-filter non-internship & 0%-match noise rows if internshipOnly is active
-      if (v3Row.internshipOnly) {
+      if (!hasExistingJobs) {
+        instance.prepare('UPDATE automation_settings SET migratedV3 = 1 WHERE id = 1').run();
+      } else {
+        // 1. Purge truncated Base64 hostname prefix locks that blocked Youthall, Himalayas, Custom URLs
         instance
           .prepare(
-            `DELETE FROM jobs
-             WHERE status IN ('discovered', 'failed')
-               AND isInternship = 0
-               AND matchScore < 70`
+            `DELETE FROM seen_jobs
+             WHERE source IN ('youthall', 'custom_url', 'erasmus_careers', 'yenibiris')
+                OR externalId LIKE 'himalayas-aHR0cHM6%'
+                OR externalId LIKE 'aHR0cHM6%'`
           )
           .run();
-      }
 
-      const boards = parseJson<string[]>(v3Row.enabledBoards, DEFAULT_ENABLED_BOARDS);
-      if (!boards.includes('vizyoner_genc')) {
-        boards.splice(1, 0, 'vizyoner_genc');
-      }
+        // 2. Clean pre-filter non-internship & 0%-match noise rows if internshipOnly is active
+        if (v3Row.internshipOnly) {
+          instance
+            .prepare(
+              `DELETE FROM jobs
+               WHERE status IN ('discovered', 'failed')
+                 AND isInternship = 0
+                 AND matchScore < 70`
+            )
+            .run();
+        }
 
-      const existingSlugs = parseJson<string[]>(v3Row.atsCompanySlugs, DEFAULT_ATS_COMPANY_SLUGS);
-      const mergedSlugs = Array.from(new Set([...DEFAULT_ATS_COMPANY_SLUGS, ...existingSlugs]));
-      const nextMinScore = (v3Row.minMatchScore ?? 75) < 70 ? 75 : v3Row.minMatchScore ?? 75;
-      const nextCron = v3Row.scanCron === '0 */4 * * *' ? '17 */4 * * *' : v3Row.scanCron || '17 */4 * * *';
-      const hasUploadedCv =
-        (instance.prepare('SELECT COUNT(*) as c FROM cv_files').get() as { c: number }).c > 0;
+        const boards = parseJson<string[]>(v3Row.enabledBoards, DEFAULT_ENABLED_BOARDS);
+        if (!boards.includes('vizyoner_genc')) {
+          boards.splice(1, 0, 'vizyoner_genc');
+        }
 
-      instance
-        .prepare(
-          `UPDATE automation_settings
-           SET enabledBoards = ?,
-               atsCompanySlugs = ?,
-               minMatchScore = ?,
-               scanCron = ?,
-               autoApplyEnabled = ?,
-               frictionlessAutoApplyOnly = 1,
-               highMatchRetentionDays = 30,
-               migratedV3 = 1
-           WHERE id = 1`
-        )
-        .run(
-          JSON.stringify(boards),
-          JSON.stringify(mergedSlugs),
-          nextMinScore,
-          nextCron,
-          hasUploadedCv ? 1 : 0
-        );
-    }
-  }
+        const existingSlugs = parseJson<string[]>(v3Row.atsCompanySlugs, DEFAULT_ATS_COMPANY_SLUGS);
+        const mergedSlugs = Array.from(new Set([...DEFAULT_ATS_COMPANY_SLUGS, ...existingSlugs]));
+        const nextMinScore = (v3Row.minMatchScore ?? 75) < 70 ? 75 : v3Row.minMatchScore ?? 75;
+        const nextCron = v3Row.scanCron === '0 */4 * * *' ? '17 */4 * * *' : v3Row.scanCron || '17 */4 * * *';
+        const hasUploadedCv =
+          (instance.prepare('SELECT COUNT(*) as c FROM cv_files').get() as { c: number }).c > 0;
 
-  // V4 migration: existing installs previously relied on a hardcoded non-engineering blocklist.
-  // Seed it once as an editable setting (fresh installs stay empty / career-neutral).
-  ensureColumn(instance, 'automation_settings', 'migratedV4', 'INTEGER DEFAULT 0');
-  {
-    const v4 = instance
-      .prepare('SELECT migratedV4, excludedKeywords FROM automation_settings WHERE id = 1')
-      .get() as { migratedV4?: number; excludedKeywords?: string } | undefined;
-    if (v4 && !v4.migratedV4) {
-      const existingInstall =
-        (instance.prepare('SELECT COUNT(*) as c FROM jobs').get() as { c: number }).c > 0 ||
-        (instance.prepare("SELECT COUNT(*) as c FROM automation_settings WHERE migratedV3 = 1").get() as { c: number }).c > 0;
-      const current = parseJson<string[]>(v4.excludedKeywords, []);
-      if (existingInstall && current.length === 0) {
         instance
-          .prepare('UPDATE automation_settings SET excludedKeywords = ?, migratedV4 = 1 WHERE id = 1')
+          .prepare(
+            `UPDATE automation_settings
+             SET enabledBoards = ?,
+                 atsCompanySlugs = ?,
+                 minMatchScore = ?,
+                 scanCron = ?,
+                 autoApplyEnabled = ?,
+                 frictionlessAutoApplyOnly = 1,
+                 highMatchRetentionDays = 30,
+                 migratedV3 = 1
+             WHERE id = 1`
+          )
           .run(
-            JSON.stringify([
-              ...ENGINEERING_EXCLUDED_KEYWORDS_PRESET,
-              'finans',
-              'finance intern',
-              'legal intern',
-              'hukuk',
-              'pazarlama',
-              'marketing intern',
-              'satış',
-              'sales intern',
-              'muhasebe',
-              'insan kaynakları',
-              'hr intern',
-              'lojistik',
-              'dış ticaret',
-            ])
+            JSON.stringify(boards),
+            JSON.stringify(mergedSlugs),
+            nextMinScore,
+            nextCron,
+            hasUploadedCv ? 1 : 0
           );
-      } else {
-        instance.prepare('UPDATE automation_settings SET migratedV4 = 1 WHERE id = 1').run();
       }
     }
+
+    // V4 migration: existing installs previously relied on a hardcoded non-engineering blocklist.
+    // Seed it once as an editable setting (fresh installs stay empty / career-neutral).
+    ensureColumn(instance, 'automation_settings', 'migratedV4', 'INTEGER DEFAULT 0');
+    {
+      const v4 = instance
+        .prepare('SELECT migratedV4, excludedKeywords FROM automation_settings WHERE id = 1')
+        .get() as { migratedV4?: number; excludedKeywords?: string } | undefined;
+      if (v4 && !v4.migratedV4) {
+        const existingInstall = hasExistingJobs || hadPriorV3;
+        const current = parseJson<string[]>(v4.excludedKeywords, []);
+        if (existingInstall && current.length === 0) {
+          instance
+            .prepare('UPDATE automation_settings SET excludedKeywords = ?, migratedV4 = 1 WHERE id = 1')
+            .run(
+              JSON.stringify([
+                ...ENGINEERING_EXCLUDED_KEYWORDS_PRESET,
+                'finans',
+                'finance intern',
+                'legal intern',
+                'hukuk',
+                'pazarlama',
+                'marketing intern',
+                'satış',
+                'sales intern',
+                'muhasebe',
+                'insan kaynakları',
+                'hr intern',
+                'lojistik',
+                'dış ticaret',
+              ])
+            );
+        } else {
+          instance.prepare('UPDATE automation_settings SET migratedV4 = 1 WHERE id = 1').run();
+        }
+      }
+    }
+  } else {
+    ensureColumn(instance, 'automation_settings', 'migratedV4', 'INTEGER DEFAULT 0');
+    instance.prepare('UPDATE automation_settings SET migratedV4 = 1 WHERE id = 1').run();
   }
 
   instance.exec(`
