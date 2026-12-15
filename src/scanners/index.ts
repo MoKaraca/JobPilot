@@ -9,6 +9,7 @@ import { syncObsidianBrain } from '../brain/obsidian-sync.js';
 import { detectEmployerLanguage } from '../brain/persona.js';
 import { evaluateJobsBatch } from '../brain/tailor.js';
 import {
+  DatabaseSyncInstance,
   findJobByCompanyAndTitle,
   getAutomationSettings,
   getJob,
@@ -102,9 +103,12 @@ function applyDiagnosticsToStat(stat: ScanSourceStat, diag: ScanDiagnostics, job
   if (diag.rateLimited) stat.rateLimited = true;
 }
 
-export function buildScanContext(options?: { allowBrowser?: boolean }): ScanContext {
-  const settings = getAutomationSettings();
-  const profile = getProfile();
+export function buildScanContext(options?: {
+  allowBrowser?: boolean;
+  database?: DatabaseSyncInstance;
+}): ScanContext {
+  const settings = getAutomationSettings(options?.database);
+  const profile = getProfile(options?.database);
 
   const plan = buildBilingualQueryPlan(
     settings.searchQueries,
@@ -119,6 +123,15 @@ export function buildScanContext(options?: { allowBrowser?: boolean }): ScanCont
       ? settings.targetCountries
       : profile.targetCountries;
 
+  const effectiveSearchScope =
+    !settings.internshipOnly && settings.searchScope && settings.searchScope !== 'domestic'
+      ? settings.searchScope
+      : settings.internationalInternshipsEnabled
+        ? settings.searchScope
+        : 'domestic';
+  const internationalEnabled =
+    settings.internationalInternshipsEnabled || effectiveSearchScope !== 'domestic';
+
   return {
     queries: plan.allQueries,
     enQueries: plan.enQueries,
@@ -126,8 +139,8 @@ export function buildScanContext(options?: { allowBrowser?: boolean }): ScanCont
     excludedKeywords: settings.excludedKeywords || [],
     allowBrowser: options?.allowBrowser ?? true,
     locations,
-    internationalEnabled: settings.internationalInternshipsEnabled,
-    searchScope: settings.internationalInternshipsEnabled ? settings.searchScope : 'domestic',
+    internationalEnabled,
+    searchScope: effectiveSearchScope,
     internshipOnly: settings.internshipOnly,
     targetCountries,
     atsCompanySlugs: settings.atsCompanySlugs,

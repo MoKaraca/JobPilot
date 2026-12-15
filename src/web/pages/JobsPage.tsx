@@ -121,6 +121,11 @@ export default function JobsPage({
 
   const q = search.trim().toLowerCase();
   const visibleJobs = rawBucketJobs.filter((j) => {
+    if (bucket !== 'applied' && !j.starred) {
+      if (j.status === 'skipped') return false;
+      const isScored = j.matchScore > 0 || Boolean(j.matchSummary);
+      if (isScored && j.matchScore < 30) return false;
+    }
     if (filter === 'intl' && !j.isInternational) return false;
     if (filter === 'tr' && j.isInternational) return false;
     if (filter === 'intern' && !j.isInternship) return false;

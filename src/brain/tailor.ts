@@ -41,26 +41,41 @@ function normalizeErasmusFit(raw: unknown): JobEvaluation['erasmusFit'] {
   return '';
 }
 
-function applyDealbreakerGate(
+export const LOW_MATCH_SKIP_THRESHOLD = 30;
+
+export function applyDealbreakerGate(
   job: JobRecord,
   rawEval: JobEvaluation
 ): { evaluation: JobEvaluation; statusPatch?: 'skipped'; notesPatch?: string } {
-  if (!rawEval.dealbreakerTriggered) {
-    return { evaluation: rawEval };
+  if (rawEval.dealbreakerTriggered) {
+    const cappedScore = Math.min(rawEval.matchScore, 25);
+    const summary = rawEval.matchSummary.startsWith('[Dealbreaker]')
+      ? rawEval.matchSummary
+      : `[Dealbreaker] ${rawEval.matchSummary}`;
+    return {
+      evaluation: {
+        ...rawEval,
+        matchScore: cappedScore,
+        matchSummary: summary,
+      },
+      statusPatch: job.status === 'discovered' ? 'skipped' : undefined,
+      notesPatch: job.notes || 'Auto-skipped: triggered profile dealbreaker (e.g. voluntary-only non-mandatory staj).',
+    };
   }
-  const cappedScore = Math.min(rawEval.matchScore, 25);
-  const summary = rawEval.matchSummary.startsWith('[Dealbreaker]')
-    ? rawEval.matchSummary
-    : `[Dealbreaker] ${rawEval.matchSummary}`;
-  return {
-    evaluation: {
-      ...rawEval,
-      matchScore: cappedScore,
-      matchSummary: summary,
-    },
-    statusPatch: job.status === 'discovered' ? 'skipped' : undefined,
-    notesPatch: job.notes || 'Auto-skipped: triggered profile dealbreaker (e.g. voluntary-only non-mandatory staj).',
-  };
+  if (
+    job.status === 'discovered' &&
+    !job.starred &&
+    rawEval.matchScore < LOW_MATCH_SKIP_THRESHOLD
+  ) {
+    return {
+      evaluation: rawEval,
+      statusPatch: 'skipped',
+      notesPatch:
+        job.notes ||
+        `Auto-skipped: low profile alignment (${rawEval.matchScore}% < ${LOW_MATCH_SKIP_THRESHOLD}%).`,
+    };
+  }
+  return { evaluation: rawEval };
 }
 
 export async function evaluateJobFit(job: JobRecord): Promise<JobEvaluation> {

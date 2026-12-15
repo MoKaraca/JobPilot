@@ -65,6 +65,15 @@ export function parseKariyerHtml(html: string): Array<{
   }
 
   // 2. Anchor extraction fallback
+  const extractByAttr = (fragment: string, pattern: string): string => {
+    const rx = new RegExp(
+      `<([a-z0-9]+)[^>]*?(?:class|data-test)=["'][^"']*(?:${pattern})[^"']*["'][^>]*>([\\s\\S]*?)<\\/\\1>`,
+      'i'
+    );
+    const match = fragment.match(rx);
+    return match ? stripHtml(match[2]).replace(/\s+/g, ' ').trim() : '';
+  };
+
   const anchorRegex = /<a[^>]*href="([^"]*\/is-ilani\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRegex)) {
     const rawHref = m[1].split('?')[0];
@@ -74,7 +83,8 @@ export function parseKariyerHtml(html: string): Array<{
 
     const idMatch = fullUrl.match(/-(\d+)(?:\/)?$/);
     const id = idMatch ? idMatch[1] : canonicalExternalId(fullUrl);
-    const inner = stripHtml(m[2]);
+    const cardHtml = m[2];
+    const inner = stripHtml(cardHtml);
     if (!inner || inner.length < 4) continue;
 
     const lines = inner
@@ -83,12 +93,31 @@ export function parseKariyerHtml(html: string): Array<{
       .filter(Boolean);
     const badgeRx =
       /^(sponsorlu\s*ilan|sponsorlu|acil|yeni|bugün|dün|öne\s*çıkan|uzaktan\s*çalışma|hibrit|iş\s*yerinde|\d+\s*(gün|saat)\s*önce)$/i;
-    const cleanLines = lines.filter((l) => !badgeRx.test(normalizeTrLower(l)));
-    if (cleanLines.length === 0) continue;
+    const cleanLines = lines.filter(
+      (l) =>
+        !badgeRx.test(normalizeTrLower(l)) &&
+        !(l.length <= 2 && /^[a-zçğıöşü0-9.+_-]{1,2}$/i.test(l))
+    );
 
-    const title = cleanLines[0].slice(0, 120);
-    const company = (cleanLines[1] || 'Kariyer.net Employer').slice(0, 80);
-    const location = (cleanLines[2] || 'Türkiye').slice(0, 80);
+    const explicitTitle =
+      extractByAttr(cardHtml, 'k-ad-card-title|position-name|job-title|ad-title') ||
+      (() => {
+        const hMatch = cardHtml.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i);
+        return hMatch ? stripHtml(hMatch[1]).replace(/\s+/g, ' ').trim() : '';
+      })();
+    const explicitCompany = extractByAttr(cardHtml, 'company-name|subtitle|employer-name');
+    const explicitLocation = extractByAttr(cardHtml, 'location|city|work-place');
+
+    const titleRaw = explicitTitle.length > 2 ? explicitTitle : cleanLines[0] || '';
+    if (!titleRaw) continue;
+    const title = titleRaw.slice(0, 120);
+
+    const remainingAfterTitle = cleanLines.filter((l) => l !== titleRaw);
+    const companyRaw = explicitCompany || remainingAfterTitle[0] || 'Kariyer.net Employer';
+    const company = companyRaw.slice(0, 80);
+
+    const remainingAfterCompany = remainingAfterTitle.filter((l) => l !== companyRaw);
+    const location = (explicitLocation || remainingAfterCompany[0] || 'Türkiye').slice(0, 80);
 
     items.push({ id, title, company, location, url: fullUrl });
     if (items.length >= 65) break;

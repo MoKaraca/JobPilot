@@ -77,14 +77,14 @@ export function buildBilingualQueryPlan(
   }
 
   const combinedFolded = foldTrAscii(seeds.join(' '));
-  const hasCyber = /cyber|security|soc|siem|pentest|infosec|siber|guvenlik|bilgi guvenligi/.test(
+  const hasCyber = /\b(cyber|cybersecurity|security|soc|siem|pentest|infosec|siber|guvenlik|bilgi guvenligi)\b/.test(
     combinedFolded
   );
   const hasNetwork = /\b(network|networking|ccna|routing|telekom|ag|haberlesme)\b/.test(
     combinedFolded
   );
   const hasDevops =
-    /devops|cloud|linux|sre|platform|infrastructure|docker|kubernetes|bulut|altyapi|sistem/.test(
+    /\b(devops|cloud|linux|sre|platform|infrastructure|docker|kubernetes|bulut|altyapi|sistem)\b/.test(
       combinedFolded
     );
   const hasSoftware =

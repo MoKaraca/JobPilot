@@ -61,16 +61,22 @@ export const DEFAULT_BUSINESS_SEARCH_QUERIES = [
 
 export const BUSINESS_ADMIN_EXCLUDED_KEYWORDS_PRESET = [
   'software engineer',
+  'software developer',
   'yazılım mühendisi',
-  'backend developer',
-  'frontend developer',
+  'backend',
+  'frontend',
+  'full stack',
   'devops',
   'siber güvenlik',
   'cybersecurity',
   'embedded',
   'gömülü sistem',
+  'it specialist',
+  'it manager',
+  'data engineer',
   'makine mühendisi',
   'elektrik mühendisi',
+  'inşaat mühendisi',
   'mekanik',
 ];
 
@@ -728,7 +734,12 @@ export function initDatabase(dbPath: string): DatabaseSync {
   ensureColumn(instance, 'automation_settings', 'jobRetentionDays', 'INTEGER DEFAULT 7');
   ensureColumn(instance, 'automation_settings', 'highMatchRetentionDays', 'INTEGER DEFAULT 30');
   ensureColumn(instance, 'automation_settings', 'domScanCron', "TEXT DEFAULT '35 8,19 * * *'");
-  ensureColumn(instance, 'automation_settings', 'excludedKeywords', "TEXT DEFAULT '[]'");
+  ensureColumn(
+    instance,
+    'automation_settings',
+    'excludedKeywords',
+    `TEXT DEFAULT '${JSON.stringify(BUSINESS_ADMIN_EXCLUDED_KEYWORDS_PRESET)}'`
+  );
   ensureColumn(instance, 'automation_settings', 'obsidianBrainDir', "TEXT DEFAULT ''");
   ensureColumn(instance, 'automation_settings', 'migratedV2', 'INTEGER DEFAULT 0');
   ensureColumn(instance, 'automation_settings', 'migratedV3', 'INTEGER DEFAULT 0');
