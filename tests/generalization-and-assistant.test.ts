@@ -30,9 +30,11 @@ import {
   updateProfile,
   upsertJob,
 } from '../src/db/database.js';
+import { applyDealbreakerGate } from '../src/brain/tailor.js';
 import { atsBoardsScanner } from '../src/scanners/ats-boards.js';
 import { extractDeterministicCareerPageJobs } from '../src/scanners/custom-url.js';
-import { kariyerScanner } from '../src/scanners/kariyer.js';
+import { buildScanContext } from '../src/scanners/index.js';
+import { kariyerScanner, parseKariyerHtml } from '../src/scanners/kariyer.js';
 import { buildBilingualQueryPlan } from '../src/scanners/query-planner.js';
 import { createScanDiagnostics, ScanContext } from '../src/scanners/types.js';
 import {
@@ -503,5 +505,148 @@ describe('Generalization, Turkish Internship Discovery & Career-Writing Assistan
 
     db.close();
     fs.rmSync(tmpDbPath, { force: true });
+  });
+
+  it('prevents Social Media cyber false positives, auto-skips <30% jobs, respects international scope, excludes ATS noise, and parses Kariyer cards without shifting', async () => {
+    // 1. Query planner word boundaries ("Social Media" must NOT match "soc")
+    const smPlan = buildBilingualQueryPlan(['Social Media Manager'], ['Brand Marketing'], false);
+    const joinedSm = smPlan.allQueries.join(' | ');
+    expect(joinedSm).not.toMatch(/\b(cyber|security|soc|siber|bilgi güvenliği|bilgi işlem)\b/i);
+
+    // 2. Low-alignment (< 30%) auto-skip gate
+    const baseJob = {
+      id: 1,
+      source: 'linkedin',
+      externalId: 'low-1',
+      title: 'Senior Software Engineer',
+      company: 'Acme',
+      location: 'Istanbul',
+      workMode: 'Hybrid',
+      language: 'en' as const,
+      url: 'https://example.com/1',
+      applyUrl: '',
+      applyStrategy: 'generic',
+      applyEmail: '',
+      description: '',
+      matchScore: 0,
+      matchSummary: '',
+      missingSkills: [],
+      status: 'discovered' as const,
+      tailoredResumePath: '',
+      tailoredCoverLetter: '',
+      notes: '',
+      isInternational: false,
+      isInternship: false,
+      starred: false,
+      erasmusFit: '' as const,
+      erasmusNote: '',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const lowEval = {
+      matchScore: 18,
+      matchSummary: 'Unrelated engineering role.',
+      missingSkills: ['TypeScript'],
+      dealbreakerTriggered: false,
+      language: 'en' as const,
+      erasmusFit: '' as const,
+      erasmusNote: '',
+    };
+    expect(applyDealbreakerGate(baseJob, lowEval).statusPatch).toBe('skipped');
+    expect(applyDealbreakerGate({ ...baseJob, starred: true }, lowEval).statusPatch).toBeUndefined();
+    expect(applyDealbreakerGate(baseJob, { ...lowEval, matchScore: 35 }).statusPatch).toBeUndefined();
+
+    // 3. ATS board filtering respects excludedKeywords before saving
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          jobs: [
+            {
+              id: 101,
+              title: 'Senior Software Engineer',
+              absolute_url: 'https://boards.greenhouse.io/acme/jobs/101',
+              location: { name: 'Istanbul, Türkiye' },
+              content: '<p>Build backend systems.</p>',
+            },
+            {
+              id: 102,
+              title: 'IT Manager',
+              absolute_url: 'https://boards.greenhouse.io/acme/jobs/102',
+              location: { name: 'Istanbul, Türkiye' },
+              content: '<p>Manage IT infra.</p>',
+            },
+            {
+              id: 103,
+              title: 'Marketing Manager',
+              absolute_url: 'https://boards.greenhouse.io/acme/jobs/103',
+              location: { name: 'Istanbul, Türkiye' },
+              content: '<p>Lead brand and marketing campaigns.</p>',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    const atsCtx: ScanContext = {
+      queries: ['Marketing', 'Manager'],
+      enQueries: ['Marketing', 'Manager'],
+      trQueries: ['Pazarlama'],
+      excludedKeywords: ['software engineer', 'it manager'],
+      allowBrowser: false,
+      locations: [],
+      internationalEnabled: false,
+      searchScope: 'domestic',
+      internshipOnly: false,
+      targetCountries: ['Germany'],
+      atsCompanySlugs: ['greenhouse:acme'],
+    };
+    const atsJobs = await atsBoardsScanner.scan(atsCtx, createScanDiagnostics());
+    expect(atsJobs.map((j) => j.title)).toEqual(['Marketing Manager']);
+
+    // 4. International scanning stays enabled for searchScope !== 'domestic' when internshipOnly=false
+    const scopeDb = initDatabase(':memory:');
+    updateAutomationSettings(
+      {
+        internshipOnly: false,
+        internationalInternshipsEnabled: false,
+        searchScope: 'both',
+      },
+      scopeDb
+    );
+    const builtCtx = buildScanContext({ allowBrowser: false, database: scopeDb });
+    expect(builtCtx.internationalEnabled).toBe(true);
+    expect(builtCtx.searchScope).toBe('both');
+    scopeDb.close();
+
+    // 5. Kariyer.net card parser resists leading logo initial ("T") and targets explicit selectors
+    const kariyerFixture = `
+      <a href="/is-ilani/kurumsal-iletisim-uzman-yardimcisi-4613519">
+        <div class="ad-card-logo"><span>T</span></div>
+        <h3 class="k-ad-card-title">Kurumsal İletişim Uzman Yardımcısı</h3>
+        <div class="subtitle">TÜRKİYE LİMAN İŞLETMECİLERİ DERNEĞİ İKTİSADİ İŞLETMESİ</div>
+        <span class="location">İstanbul (Avr.)</span>
+      </a>
+      <a href="/is-ilani/marka-yoneticisi-4613520">
+        <span>M</span>
+        <span>Marka Yöneticisi</span>
+        <span>Örnek Holding A.Ş.</span>
+        <span>Ankara</span>
+      </a>
+    `;
+    const parsedKariyer = parseKariyerHtml(kariyerFixture);
+    expect(parsedKariyer).toHaveLength(2);
+    expect(parsedKariyer[0]).toMatchObject({
+      id: '4613519',
+      title: 'Kurumsal İletişim Uzman Yardımcısı',
+      company: 'TÜRKİYE LİMAN İŞLETMECİLERİ DERNEĞİ İKTİSADİ İŞLETMESİ',
+      location: 'İstanbul (Avr.)',
+    });
+    expect(parsedKariyer[1]).toMatchObject({
+      id: '4613520',
+      title: 'Marka Yöneticisi',
+      company: 'Örnek Holding A.Ş.',
+      location: 'Ankara',
+    });
   });
 });
