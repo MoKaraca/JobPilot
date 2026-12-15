@@ -599,7 +599,7 @@ export default function ChatPage({
                 )
               ) : (
                 <div className="space-y-2.5">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <label className="block jp-label mb-1">Company (optional)</label>
                       <input
@@ -814,7 +814,7 @@ export default function ChatPage({
                   value={draftTitle}
                   onChange={(e) => setDraftTitle(e.target.value)}
                   placeholder="Document Title (auto-filled on generation)..."
-                  className="flex-1 min-w-[220px] jp-input px-3 py-1.5 text-xs font-medium"
+                  className="min-w-0 w-full sm:flex-1 sm:min-w-[220px] jp-input px-3 py-1.5 text-xs font-medium"
                 />
                 <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-500">
                   <span>{draftLang.toUpperCase()}</span>
@@ -1047,8 +1047,8 @@ export default function ChatPage({
         </div>
       ) : (
         /* Chat & Interview View */
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 h-[calc(100vh-12rem)]">
-          <div className="lg:col-span-3 flex flex-col jp-panel overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 lg:h-[calc(100vh-12rem)]">
+          <div className="lg:col-span-3 flex flex-col jp-panel overflow-hidden h-[65dvh] min-h-[420px] lg:h-full">
             <div className="px-4 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <MessageSquare className="w-4 h-4 text-zinc-400" />
@@ -1109,7 +1109,7 @@ export default function ChatPage({
                   className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[82%] rounded-xl px-4 py-2.5 text-sm whitespace-pre-wrap leading-relaxed ${
+                    className={`max-w-[92%] sm:max-w-[82%] rounded-xl px-4 py-2.5 text-sm whitespace-pre-wrap leading-relaxed ${
                       m.role === 'user'
                         ? 'bg-zinc-100 text-zinc-950 font-medium'
                         : 'bg-[#0c0c0e] text-zinc-200 border border-white/[0.08]'

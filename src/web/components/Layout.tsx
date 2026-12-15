@@ -118,14 +118,17 @@ export default function Layout({
 
   const allNavItems = navGroups.flatMap((g) => g.items);
 
-  const activeScope: 'domestic' | 'both' | 'international' =
-    settings?.internationalInternshipsEnabled
-      ? settings.searchScope === 'international'
-        ? 'international'
-        : settings.searchScope === 'domestic'
-          ? 'domestic'
-          : 'both'
-      : 'domestic';
+  const effectiveIntl =
+    Boolean(settings?.internationalInternshipsEnabled) ||
+    (!settings?.internshipOnly && settings?.searchScope !== 'domestic');
+
+  const activeScope: 'domestic' | 'both' | 'international' = effectiveIntl
+    ? settings?.searchScope === 'international'
+      ? 'international'
+      : settings?.searchScope === 'domestic'
+        ? 'domestic'
+        : 'both'
+    : 'domestic';
 
   const internshipOnly = Boolean(settings?.internshipOnly);
 
@@ -358,7 +361,7 @@ export default function Layout({
                 </button>
 
                 {showNotifs && (
-                  <div className="absolute right-0 mt-2 w-80 jp-panel shadow-2xl p-3 space-y-2 max-h-96 overflow-y-auto z-50">
+                  <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 jp-panel shadow-2xl p-3 space-y-2 max-h-[70vh] sm:max-h-96 overflow-y-auto z-50">
                     <div className="flex items-center justify-between px-1">
                       <span className="jp-section-kicker">Notifications</span>
                       <button
@@ -389,16 +392,69 @@ export default function Layout({
                 type="button"
                 onClick={onQuickScan}
                 disabled={scanBusy}
-                className="jp-btn-primary px-3 py-1.5 text-xs flex items-center gap-1.5 disabled:opacity-50"
+                className="jp-btn-primary px-2.5 sm:px-3 py-1.5 text-xs flex items-center gap-1.5 disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${scanBusy ? 'animate-spin' : ''}`} />
-                <span>{scanBusy ? 'Scanning...' : 'Scan Sources'}</span>
+                <span className="hidden sm:inline">{scanBusy ? 'Scanning...' : 'Scan Sources'}</span>
+                <span className="sm:hidden">{scanBusy ? 'Scan...' : 'Scan'}</span>
               </button>
             </div>
           </div>
 
+          {/* Mobile / Tablet Quick Scope & Role Mode Controls */}
+          <div className="md:hidden border-t border-white/[0.05] px-3 py-1.5 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            <div
+              className="flex items-center bg-[#0c0c0e] p-0.5 rounded-lg border border-white/[0.08] shrink-0"
+              role="group"
+              aria-label="Mobile search region scope"
+            >
+              {(
+                [
+                  ['domestic', 'Turkey'],
+                  ['both', 'TR + EU'],
+                  ['international', 'EU Only'],
+                ] as const
+              ).map(([scopeKey, label]) => {
+                const isActive = activeScope === scopeKey;
+                return (
+                  <button
+                    key={scopeKey}
+                    type="button"
+                    onClick={() => onToggleInternational(scopeKey !== 'domestic', scopeKey)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition whitespace-nowrap ${
+                      isActive
+                        ? 'bg-zinc-800 text-zinc-100 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onToggleInternational(activeScope !== 'domestic', activeScope, !internshipOnly)
+              }
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition shrink-0 whitespace-nowrap ${
+                internshipOnly
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                  : 'bg-[#0c0c0e] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  internshipOnly ? 'bg-emerald-400' : 'bg-zinc-500'
+                }`}
+              />
+              {internshipOnly ? 'Internships' : 'All Roles'}
+            </button>
+          </div>
+
           {/* Mobile / Tablet Navigation Strip */}
-          <div className="lg:hidden border-t border-white/[0.05] px-4 py-1.5 flex items-center gap-1 overflow-x-auto">
+          <div className="lg:hidden border-t border-white/[0.05] px-3 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar">
             {allNavItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -407,7 +463,7 @@ export default function Layout({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition border ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs whitespace-nowrap shrink-0 transition border ${
                     active
                       ? 'bg-white/[0.08] border-white/[0.1] text-zinc-100 font-medium'
                       : 'bg-transparent border-transparent text-zinc-400 hover:text-zinc-200'
@@ -441,9 +497,53 @@ export default function Layout({
           </div>
         )}
 
-        <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-6">
+        <main className="flex-1 max-w-[1360px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 lg:pb-6">
           {children}
         </main>
+
+        {/* Mobile Bottom Navigation Bar */}
+        <nav
+          aria-label="Mobile primary navigation"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0c0c0e]/95 backdrop-blur-md border-t border-white/[0.08] px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] grid grid-cols-5 gap-0.5"
+        >
+          {(
+            [
+              { id: 'dashboard', label: 'Overview', icon: LayoutDashboard, badge: badges.needsAttention },
+              { id: 'jobs', label: 'Pipeline', icon: Briefcase, badge: badges.new24h },
+              { id: 'chat', label: 'Studio', icon: MessageSquare },
+              { id: 'brain', label: 'Brain', icon: Brain },
+              { id: 'settings', label: 'Settings', icon: Settings },
+            ] as Array<{
+              id: Tab;
+              label: string;
+              icon: React.ComponentType<{ className?: string }>;
+              badge?: number;
+            }>
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-[10px] transition ${
+                  active ? 'text-zinc-100 bg-white/[0.08] font-medium' : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                <div className="relative">
+                  <Icon className="w-4 h-4" />
+                  {item.badge ? (
+                    <span className="absolute -top-1 -right-2 min-w-[14px] h-[14px] px-1 rounded-full bg-emerald-500 text-[#09090b] font-mono text-[9px] font-bold flex items-center justify-center">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  ) : null}
+                </div>
+                <span className="truncate max-w-full">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
     </div>
   );

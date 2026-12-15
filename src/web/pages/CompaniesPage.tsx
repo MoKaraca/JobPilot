@@ -66,7 +66,7 @@ export default function CompaniesPage({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[220px]">
+          <div className="relative min-w-0 w-full sm:flex-1 sm:min-w-[200px]">
             <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={companySearch}
