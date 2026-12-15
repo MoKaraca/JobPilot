@@ -6,6 +6,11 @@
 }
 
 @layer base {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
   body {
     background-color: #09090b;
     background-image: radial-gradient(ellipse 75% 32% at 50% -10%, rgba(255, 255, 255, 0.035), transparent);
@@ -13,6 +18,18 @@
     color: #f4f4f5;
     font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  @media (max-width: 768px) {
+    body {
+      background-attachment: scroll;
+    }
+  }
+
+  @media (max-width: 639px) {
+    .jp-input {
+      font-size: 16px;
+    }
   }
 
   input[type="checkbox"] {
@@ -87,6 +104,15 @@
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: #71717a;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
   }
 }
 

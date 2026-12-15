@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   Clock,
   Copy,
@@ -287,9 +288,9 @@ export default function JobsPage({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
           {/* Bucket Tabs */}
-          <div className="flex flex-wrap items-center bg-[#0c0c0e] p-0.5 rounded-lg border border-white/[0.07]">
+          <div className="flex items-center bg-[#0c0c0e] p-0.5 rounded-lg border border-white/[0.07] overflow-x-auto no-scrollbar max-w-full">
             {(
               [
                 ['new24h', 'Inbox 24h', newJobs24h.length],
@@ -302,7 +303,7 @@ export default function JobsPage({
                 key={id}
                 type="button"
                 onClick={() => setBucket(id)}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition whitespace-nowrap shrink-0 ${
                   bucket === id
                     ? 'bg-zinc-800 text-zinc-100 shadow-sm'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -317,7 +318,7 @@ export default function JobsPage({
           </div>
 
           {/* Filter Pills */}
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap max-w-full pb-0.5 sm:pb-0">
             {(
               [
                 ['all', 'All', null],
@@ -332,7 +333,7 @@ export default function JobsPage({
                 key={id}
                 type="button"
                 onClick={() => setFilter(id)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border transition ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-md text-[11px] font-medium border transition whitespace-nowrap shrink-0 ${
                   filter === id
                     ? 'bg-zinc-100 text-zinc-950 border-zinc-100'
                     : 'bg-[#0c0c0e] border-white/[0.07] text-zinc-400 hover:text-zinc-200 hover:border-white/[0.14]'
@@ -489,9 +490,32 @@ export default function JobsPage({
           )}
         </div>
 
-        {/* Sticky Inspector */}
-        <div className="lg:col-span-5">
-          <div className="jp-panel p-4 space-y-4 sticky top-20 max-h-[calc(100vh-6.5rem)] overflow-y-auto">
+        {/* Sticky Inspector (Full-screen drawer on mobile when selected) */}
+        <div
+          className={
+            selectedJob
+              ? 'fixed inset-0 z-50 bg-[#09090b] flex flex-col lg:static lg:inset-auto lg:z-auto lg:bg-transparent lg:block lg:col-span-5'
+              : 'hidden lg:block lg:col-span-5'
+          }
+        >
+          {selectedJob && (
+            <div className="lg:hidden sticky top-0 z-10 flex items-center justify-between gap-2 px-3 py-2.5 bg-[#0c0c0e]/95 backdrop-blur-md border-b border-white/[0.08] shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedJob(null)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-200 hover:text-white px-2 py-1 rounded-lg bg-white/[0.06]"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Pipeline
+              </button>
+              <span className="font-mono text-xs font-semibold text-zinc-300">
+                {selectedJob.matchScore === 0 && !selectedJob.matchSummary
+                  ? 'PENDING'
+                  : `${selectedJob.matchScore}% Match`}
+              </span>
+            </div>
+          )}
+          <div className="jp-panel rounded-none lg:rounded-xl border-0 lg:border p-4 pb-10 lg:pb-4 space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6.5rem)] overflow-y-auto flex-1">
             {!selectedJob ? (
               <div className="text-center py-14 text-xs text-zinc-500 space-y-2">
                 <FileText className="w-5 h-5 text-zinc-600 mx-auto" />
@@ -676,7 +700,7 @@ export default function JobsPage({
                 )}
 
                 {(selectedJob.tailoredResumePath || selectedJob.tailoredCoverLetter) && (
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {selectedJob.tailoredResumePath ? (
                       <a
                         href={`/files/cvs/${selectedJob.tailoredResumePath.split(/[\\/]/).pop()}?token=${encodeURIComponent(getToken())}`}

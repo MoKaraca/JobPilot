@@ -465,7 +465,7 @@ export default function DashboardPage({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[460px] text-left text-xs">
                 <thead>
                   <tr className="jp-section-kicker border-b border-white/[0.06]">
                     <th className="py-2 pr-2 font-medium">Source</th>
